@@ -347,12 +347,8 @@ func (m *Manager) execute(queued *pending) {
 
 	if prepare := queued.preparation.Apply; prepare != nil {
 		needed, err := prepare(ctx, queued.secrets)
-		m.mu.Lock()
-		queued.preparation.Key = ""
-		cancelled := queued.ctx.Err() != nil
-		m.mu.Unlock()
 		switch {
-		case cancelled || (err == nil && !needed):
+		case queued.ctx.Err() != nil || (err == nil && !needed):
 			run.Status = StatusCancelled
 			return
 		case err != nil:
@@ -443,6 +439,14 @@ func (m *Manager) startRun(ctx context.Context, queued *pending, run *Run) (runt
 	})
 	if err != nil {
 		return instance, fmt.Errorf("instance creation failed: %w", err)
+	}
+	m.mu.Lock()
+	err = ctx.Err()
+	// Once startup begins, an assignment webhook may refer to this runner's own job.
+	queued.preparation.Key = ""
+	m.mu.Unlock()
+	if err != nil {
+		return instance, err
 	}
 	if err := instance.Start(ctx); err != nil {
 		return instance, fmt.Errorf("instance start failed: %w", err)
