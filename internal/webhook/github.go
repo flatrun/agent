@@ -61,6 +61,7 @@ type githubPayload struct {
 		ID int64 `json:"id"`
 	} `json:"installation"`
 	WorkflowJob struct {
+		RunnerName string    `json:"runner_name"`
 		ID         int64     `json:"id"`
 		HeadBranch string    `json:"head_branch"`
 		HeadSHA    string    `json:"head_sha"`
@@ -115,6 +116,7 @@ func (GitHub) ParseEvent(h http.Header, body []byte) (events.Event, *Event, erro
 		e.Type += "." + p.Action
 	}
 	if kind == "workflow_job" {
+		e.Attributes["runner_name"] = p.WorkflowJob.RunnerName
 		e.Attributes["labels"] = p.WorkflowJob.Labels
 		e.Attributes["branch"] = p.WorkflowJob.HeadBranch
 		e.Attributes["revision"] = p.WorkflowJob.HeadSHA
