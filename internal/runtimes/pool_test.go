@@ -29,6 +29,7 @@ type poolTestInstance struct {
 	mu                                      sync.Mutex
 	spec                                    Spec
 	prepared, started, destroyed, unhealthy bool
+	configureErr, destroyErr                error
 }
 
 func (*poolTestInstance) ID() string { return "test" }
@@ -50,7 +51,7 @@ func (i *poolTestInstance) Configure(_ context.Context, spec Spec) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.spec = spec
-	return nil
+	return i.configureErr
 }
 func (i *poolTestInstance) Start(context.Context) error {
 	i.mu.Lock()
@@ -69,6 +70,9 @@ func (*poolTestInstance) Stop(context.Context, time.Duration) error { return nil
 func (i *poolTestInstance) Destroy(context.Context) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if i.destroyErr != nil {
+		return i.destroyErr
+	}
 	i.destroyed = true
 	return nil
 }
@@ -160,6 +164,36 @@ func TestWarmPoolRejectsUnhealthyVMAndDoesNotCrossCacheScopes(t *testing.T) {
 	defer warm.mu.Unlock()
 	if !warm.destroyed || instance == warm {
 		t.Fatal("unhealthy VM was reused")
+	}
+}
+func TestWarmPoolReturnsInstanceWhenJobSetupFails(t *testing.T) {
+	for _, unhealthy := range []bool{true, false} {
+		name := "configure"
+		if unhealthy {
+			name = "health check"
+		}
+		t.Run(name, func(t *testing.T) {
+			backend := &poolTestRuntime{}
+			pool := NewWarmRuntime(backend)
+			defer pool.Close()
+			spec := Spec{Image: "runner@sha256:test"}
+			if err := pool.AddPool(spec, 1); err != nil {
+				t.Fatal(err)
+			}
+			awaitPool(t, pool)
+			backend.mu.Lock()
+			warm := backend.instances[0]
+			backend.mu.Unlock()
+			warm.mu.Lock()
+			warm.unhealthy = unhealthy
+			warm.configureErr = errors.New("configure failed")
+			warm.destroyErr = errors.New("cleanup unavailable")
+			warm.mu.Unlock()
+			instance, err := pool.Create(context.Background(), spec)
+			if err == nil || instance != warm {
+				t.Fatalf("expected the failed instance for cleanup, got %v, %v", instance, err)
+			}
+		})
 	}
 }
 func TestWarmPoolCloseRemovesIdleVMs(t *testing.T) {

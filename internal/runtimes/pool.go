@@ -175,13 +175,12 @@ func (r *WarmRuntime) Create(ctx context.Context, spec Spec) (Instance, error) {
 	}
 	if err := instance.Ready(ctx); err != nil {
 		if cleanup := destroyPrepared(instance); cleanup != nil {
-			return nil, fmt.Errorf("unhealthy warm instance cleanup: %w", cleanup)
+			return instance, fmt.Errorf("unhealthy warm instance cleanup: %w", cleanup)
 		}
 		return r.Runtime.Create(ctx, spec)
 	}
 	if err := instance.Configure(ctx, spec); err != nil {
-		cleanup := destroyPrepared(instance)
-		return nil, errors.Join(err, cleanup)
+		return instance, err
 	}
 	return instance, nil
 }
