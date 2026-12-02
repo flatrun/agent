@@ -27,8 +27,9 @@ var knownRuntimeTypes = []runtimes.Type{runtimes.TypeDocker, runtimes.TypeFirecr
 var ErrClosed = errors.New("runs manager is closed")
 
 type Preparation struct {
-	Key   string
-	Apply func(context.Context, map[string]string) (bool, error)
+	Assignee string
+	Key      string
+	Apply    func(context.Context, map[string]string) (bool, error)
 }
 
 type pending struct {
@@ -189,7 +190,7 @@ func (m *Manager) SubmitPrepared(owner int64, username string, spec Spec, secret
 	return &run, nil
 }
 
-func (m *Manager) CancelPending(key string) (int, error) {
+func (m *Manager) CancelPending(key, assignedTo string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if key == "" {
@@ -197,7 +198,7 @@ func (m *Manager) CancelPending(key string) (int, error) {
 	}
 	count := 0
 	for _, job := range m.active {
-		if job.preparation.Key == key {
+		if job.preparation.Key == key && (assignedTo == "" || assignedTo != job.preparation.Assignee) {
 			if err := m.cancelLocked(job); err != nil {
 				return count, err
 			}
@@ -440,12 +441,7 @@ func (m *Manager) startRun(ctx context.Context, queued *pending, run *Run) (runt
 	if err != nil {
 		return instance, fmt.Errorf("instance creation failed: %w", err)
 	}
-	m.mu.Lock()
-	err = ctx.Err()
-	// Once startup begins, an assignment webhook may refer to this runner's own job.
-	queued.preparation.Key = ""
-	m.mu.Unlock()
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return instance, err
 	}
 	if err := instance.Start(ctx); err != nil {
@@ -455,6 +451,7 @@ func (m *Manager) startRun(ctx context.Context, queued *pending, run *Run) (runt
 	run.StartedAt = &now
 	run.Status = StatusRunning
 	m.mu.Lock()
+	queued.preparation.Key = ""
 	queued.run.Status = StatusRunning
 	err = m.Store.Save(run)
 	m.mu.Unlock()

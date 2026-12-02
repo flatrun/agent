@@ -16,7 +16,6 @@ import (
 
 	"github.com/flatrun/agent/internal/events"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 )
 
 type GitHubApp struct {
@@ -26,7 +25,7 @@ type GitHubApp struct {
 	Client         *http.Client
 }
 
-func (a GitHubApp) JIT(ctx context.Context, e events.Event, group int64, labels []string) (string, error) {
+func (a GitHubApp) JIT(ctx context.Context, e events.Event, runnerName string, group int64, labels []string) (string, error) {
 	installationID, _ := e.Attributes["installation_id"].(int64)
 	if installationID <= 0 || len(strings.Split(e.Attribute("subject"), "/")) != 2 {
 		return "", errors.New("missing installation or repository")
@@ -75,7 +74,7 @@ func (a GitHubApp) JIT(ctx context.Context, e events.Event, group int64, labels 
 	default:
 		return "", fmt.Errorf("unexpected workflow job status %q", job.Status)
 	}
-	err = a.request(ctx, http.MethodPost, repo+"/runners/generate-jitconfig", installation.Token, map[string]any{"name": "flatrun-" + uuid.NewString(), "runner_group_id": group, "labels": labels, "work_folder": "_work"}, &config, http.StatusCreated)
+	err = a.request(ctx, http.MethodPost, repo+"/runners/generate-jitconfig", installation.Token, map[string]any{"name": runnerName, "runner_group_id": group, "labels": labels, "work_folder": "_work"}, &config, http.StatusCreated)
 	if err != nil {
 		return "", err
 	}

@@ -34,6 +34,8 @@ import (
 )
 
 type eventRuntime struct {
+	startGate   chan struct{}
+	blockStart  atomic.Bool
 	createGate  chan struct{}
 	blockCreate atomic.Bool
 	specs       chan runtimes.Spec
@@ -60,7 +62,21 @@ func (r *eventRuntime) Create(ctx context.Context, spec runtimes.Spec) (runtimes
 		case <-ctx.Done():
 		}
 	}
+	if r.blockStart.Load() {
+		return waitingStartInstance{gate: r.startGate}, nil
+	}
 	return eventInstance{}, nil
+}
+
+type waitingStartInstance struct {
+	eventInstance
+	gate chan struct{}
+}
+
+func (i waitingStartInstance) Start(ctx context.Context) error {
+	close(i.gate)
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 type eventInstance struct{}
@@ -88,6 +104,7 @@ func TestEventHTTPRunner(t *testing.T) {
 	}
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
+	var jitName atomic.Value
 	var apiCalls atomic.Int32
 	var completed atomic.Bool
 	var blockLookup atomic.Bool
@@ -151,6 +168,7 @@ func TestEventHTTPRunner(t *testing.T) {
 				Work   string   `json:"work_folder"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			jitName.Store(body.Name)
 			if !strings.HasPrefix(body.Name, "flatrun-") || body.Group != 1 || body.Work != "_work" || !reflect.DeepEqual(body.Labels, []string{"UBUNTU-latest"}) {
 				t.Errorf("JIT request: %+v", body)
 			}
@@ -170,7 +188,7 @@ func TestEventHTTPRunner(t *testing.T) {
 		}
 	}()
 	root := t.TempDir()
-	rt := &eventRuntime{createGate: make(chan struct{}), specs: make(chan runtimes.Spec, 5), runtimeType: runtimes.TypeDocker}
+	rt := &eventRuntime{startGate: make(chan struct{}), createGate: make(chan struct{}), specs: make(chan runtimes.Spec, 5), runtimeType: runtimes.TypeDocker}
 	manager, err := runs.NewManager(root, rt, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +212,9 @@ func TestEventHTTPRunner(t *testing.T) {
 		payload, err := os.ReadFile("../webhook/testdata/" + fixture)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if id == "own-assignment" {
+			payload = bytes.Replace(payload, []byte("GitHub Actions 5"), []byte(jitName.Load().(string)), 1)
 		}
 		req := httptest.NewRequest("POST", "/api/event-hooks/ci", bytes.NewReader(payload))
 		req.Header.Set("X-GitHub-Event", "workflow_job")
@@ -365,6 +386,30 @@ func TestEventHTTPRunner(t *testing.T) {
 	}
 	s.deliveries.wg.Wait()
 	waitCancelled(4)
+	rt.blockCreate.Store(false)
+	rt.blockStart.Store(true)
+	if deliver("starting", "queued.payload.json", "test-secret") != 202 {
+		t.Fatal("queue failed")
+	}
+	select {
+	case <-rt.startGate:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup never began")
+	}
+	if deliver("own-assignment", "in_progress.payload.json", "test-secret") != 202 {
+		t.Fatal("assignment rejected")
+	}
+	s.deliveries.wg.Wait()
+	for _, record := range eventDeliveryLog(t, s) {
+		if record.ID == "own-assignment" && record.Outcome != "ignored" {
+			t.Fatal("runner cancelled its own assignment")
+		}
+	}
+	if deliver("assigned-during-start", "in_progress.payload.json", "test-secret") != 202 {
+		t.Fatal("assignment rejected")
+	}
+	s.deliveries.wg.Wait()
+	waitCancelled(5)
 
 }
 
