@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -17,17 +18,27 @@ import (
 	"github.com/google/uuid"
 )
 
+var ErrMemoryBudget = errors.New("run must request a positive memory size within the configured budget")
+
 var ErrQueueFull = errors.New("run queue is full")
 
-var knownRuntimeTypes = []runtimes.Type{runtimes.TypeDocker, runtimes.TypeFirecracker}
+var knownRuntimeTypes = []runtimes.Type{runtimes.TypeDocker, runtimes.TypeFirecracker, runtimes.TypeTart}
 
 var ErrClosed = errors.New("runs manager is closed")
 
+type Preparation struct {
+	Assignee string
+	Key      string
+	Apply    func(context.Context, map[string]string) (bool, error)
+}
+
 type pending struct {
-	run     Run
-	secrets map[string]string
-	ctx     context.Context
-	cancel  context.CancelFunc
+	preparation Preparation
+	reservation uint64
+	run         Run
+	secrets     map[string]string
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 
 type Manager struct {
@@ -36,13 +47,22 @@ type Manager struct {
 	runtimes       map[runtimes.Type]runtimes.Runtime
 	recoveryErrors map[runtimes.Type]error
 	mu             sync.Mutex
-	queue          chan *pending
+	queue          []*pending
+	ready          *sync.Cond
+	cleanupCtx     context.Context
+	stopCleanup    context.CancelFunc
+	memoryBudget   uint64
+	reserved       uint64
 	active         map[string]*pending
 	closed         bool
 	wg             sync.WaitGroup
 }
 
 func NewManager(root string, runtime runtimes.Runtime, workers int, additional ...runtimes.Runtime) (*Manager, error) {
+	return NewManagerWithMemoryBudget(root, runtime, workers, 0, additional...)
+}
+
+func NewManagerWithMemoryBudget(root string, runtime runtimes.Runtime, workers int, budget uint64, additional ...runtimes.Runtime) (*Manager, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	store, err := NewStore(root)
@@ -84,6 +104,15 @@ func NewManager(root string, runtime runtimes.Runtime, workers int, additional .
 			log.Printf("Run runtime %s: %v", kind, err)
 		}
 	}
+	if budget > 0 && len(recoveryErrors) > 0 {
+		var failures []error
+		for _, kind := range knownRuntimeTypes {
+			if err := recoveryErrors[kind]; err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", kind, err))
+			}
+		}
+		return nil, fmt.Errorf("cannot establish run memory budget after recovery: %w", errors.Join(failures...))
+	}
 	if workers <= 0 {
 		workers = 2
 	}
@@ -92,9 +121,11 @@ func NewManager(root string, runtime runtimes.Runtime, workers int, additional .
 		root:           filepath.Join(root, ".flatrun", "runs"),
 		runtimes:       runtimeMap,
 		recoveryErrors: recoveryErrors,
-		queue:          make(chan *pending, 128),
+		memoryBudget:   budget,
 		active:         map[string]*pending{},
 	}
+	manager.cleanupCtx, manager.stopCleanup = context.WithCancel(context.Background())
+	manager.ready = sync.NewCond(&manager.mu)
 	for range workers {
 		manager.wg.Add(1)
 		go manager.worker()
@@ -104,8 +135,22 @@ func NewManager(root string, runtime runtimes.Runtime, workers int, additional .
 }
 
 func (m *Manager) Submit(owner int64, username string, spec Spec, secrets map[string]string) (*Run, error) {
+	return m.SubmitPrepared(owner, username, spec, secrets, Preparation{})
+}
+
+func (m *Manager) SubmitPrepared(owner int64, username string, spec Spec, secrets map[string]string, preparation Preparation) (*Run, error) {
 	if err := spec.Validate(); err != nil {
 		return nil, err
+	}
+	if m.memoryBudget > 0 {
+		if spec.Runtime == runtimes.TypeFirecracker {
+			// Firecracker allocates whole MiB when configuring the guest.
+			const mib = 1 << 20
+			spec.MemoryBytes = (spec.MemoryBytes + mib - 1) &^ (mib - 1)
+		}
+		if spec.MemoryBytes == 0 || spec.MemoryBytes > m.memoryBudget {
+			return nil, ErrMemoryBudget
+		}
 	}
 	if err := m.CheckRuntime(context.Background(), spec.Runtime); err != nil {
 		return nil, err
@@ -124,7 +169,7 @@ func (m *Manager) Submit(owner int64, username string, spec Spec, secrets map[st
 	if m.closed {
 		return nil, ErrClosed
 	}
-	if len(m.queue) == cap(m.queue) {
+	if len(m.queue) >= 128 {
 		return nil, ErrQueueFull
 	}
 	run := Run{
@@ -141,27 +186,53 @@ func (m *Manager) Submit(owner int64, username string, spec Spec, secrets map[st
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	queued := &pending{run: run, secrets: secretValues, ctx: ctx, cancel: cancel}
+	queued := &pending{preparation: preparation, run: run, secrets: secretValues, ctx: ctx, cancel: cancel}
 	m.active[run.ID] = queued
-	m.queue <- queued
+	m.queue = append(m.queue, queued)
+	m.ready.Signal()
 	return &run, nil
+}
+
+func (m *Manager) CancelPending(key, assignedTo string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if key == "" {
+		return 0, nil
+	}
+	count := 0
+	for _, job := range m.active {
+		if job.preparation.Key == key && (assignedTo == "" || assignedTo != job.preparation.Assignee) {
+			if err := m.cancelLocked(job); err != nil {
+				return count, err
+			}
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (m *Manager) Cancel(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	queued := m.active[id]
-	if queued == nil {
-		return nil
+	if job := m.active[id]; job != nil {
+		return m.cancelLocked(job)
 	}
-	queued.cancel()
-	if queued.run.Status == StatusQueued {
-		clear(queued.secrets)
-		queued.secrets = nil
-		queued.run.Status = StatusCancelled
+	return nil
+}
+
+func (m *Manager) cancelLocked(job *pending) error {
+	job.cancel()
+	m.ready.Broadcast()
+	if index := slices.Index(m.queue, job); index >= 0 {
+		job.run.Status = StatusCancelled
 		now := time.Now().UTC()
-		queued.run.FinishedAt = &now
-		return m.Store.Save(&queued.run)
+		job.run.FinishedAt = &now
+		if err := m.Store.Save(&job.run); err != nil {
+			return err
+		}
+		clear(job.secrets)
+		m.queue = slices.Delete(m.queue, index, index+1)
+		delete(m.active, job.run.ID)
 	}
 	return nil
 }
@@ -173,13 +244,21 @@ func (m *Manager) Close() error {
 		return nil
 	}
 	m.closed = true
+	m.stopCleanup()
 	for _, queued := range m.active {
 		queued.cancel()
 	}
-	close(m.queue)
+	m.ready.Broadcast()
 	m.mu.Unlock()
 	m.wg.Wait()
-	return m.Store.Close()
+	var failures []error
+	for _, runtime := range m.runtimes {
+		if closer, ok := runtime.(io.Closer); ok {
+			failures = append(failures, closer.Close())
+		}
+	}
+	failures = append(failures, m.Store.Close())
+	return errors.Join(failures...)
 }
 
 func (m *Manager) LogPath(id string) string {
@@ -192,8 +271,35 @@ func (m *Manager) ArtifactPath(id, name string) string {
 
 func (m *Manager) worker() {
 	defer m.wg.Done()
-	for queued := range m.queue {
+	for {
+		m.mu.Lock()
+		queued := m.nextRun()
+		m.mu.Unlock()
+		if queued == nil {
+			return
+		}
 		m.execute(queued)
+	}
+}
+
+func (m *Manager) nextRun() *pending {
+	for {
+		for i, job := range m.queue {
+			size := job.run.Spec.MemoryBytes
+			if job.ctx.Err() == nil && m.memoryBudget > 0 {
+				if size > m.memoryBudget-m.reserved {
+					continue
+				}
+				m.reserved += size
+				job.reservation = size
+			}
+			m.queue = slices.Delete(m.queue, i, i+1)
+			return job
+		}
+		if m.closed {
+			return nil
+		}
+		m.ready.Wait()
 	}
 }
 
@@ -206,6 +312,12 @@ func (m *Manager) finishRun(run *Run) {
 }
 
 func (m *Manager) execute(queued *pending) {
+	defer func() {
+		m.mu.Lock()
+		m.reserved -= queued.reservation
+		m.ready.Broadcast()
+		m.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(queued.ctx, time.Duration(queued.run.Spec.TimeoutSeconds)*time.Second)
 	defer cancel()
 	m.mu.Lock()
@@ -238,6 +350,19 @@ func (m *Manager) execute(queued *pending) {
 	}()
 	defer m.finishRun(&run)
 
+	if prepare := queued.preparation.Apply; prepare != nil {
+		needed, err := prepare(ctx, queued.secrets)
+		switch {
+		case queued.ctx.Err() != nil || (err == nil && !needed):
+			run.Status = StatusCancelled
+			return
+		case err != nil:
+			run.Status = StatusFailed
+			run.Error = err.Error()
+			return
+		}
+	}
+
 	artifactDirectory := filepath.Join(m.root, run.ID, "artifacts")
 	if err := os.MkdirAll(artifactDirectory, 0700); err != nil {
 		run.Status = StatusFailed
@@ -251,6 +376,11 @@ func (m *Manager) execute(queued *pending) {
 			cleanupContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := instance.Destroy(cleanupContext); err != nil {
+				if queued.reservation > 0 {
+					m.wg.Add(1)
+					go m.retryCleanup(instance, queued.reservation)
+					queued.reservation = 0
+				}
 				run.Status = StatusFailed
 				run.Error = sanitizer.redact(fmt.Sprintf("instance cleanup failed: %v", err))
 			}
@@ -294,6 +424,27 @@ func (m *Manager) execute(queued *pending) {
 	m.collectArtifacts(&run, instance, artifactDirectory, sanitizer)
 }
 
+func (m *Manager) retryCleanup(instance runtimes.Instance, reservation uint64) {
+	defer m.wg.Done()
+	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
+		select {
+		case <-m.cleanupCtx.Done():
+			return
+		case <-time.After(delay):
+		}
+		ctx, cancel := context.WithTimeout(m.cleanupCtx, time.Minute)
+		err := instance.Destroy(ctx)
+		cancel()
+		if err == nil {
+			m.mu.Lock()
+			m.reserved -= reservation
+			m.ready.Broadcast()
+			m.mu.Unlock()
+			return
+		}
+	}
+}
+
 func (m *Manager) startRun(ctx context.Context, queued *pending, run *Run) (runtimes.Instance, error) {
 	environment := map[string]string{}
 	for name, value := range run.Spec.Env {
@@ -306,15 +457,20 @@ func (m *Manager) startRun(ctx context.Context, queued *pending, run *Run) (runt
 	queued.secrets = nil
 	defer clear(environment)
 	instance, err := m.runtimes[run.Runtime].Create(ctx, runtimes.Spec{
-		Image:     run.Spec.Image,
-		Command:   run.Spec.Command,
-		Env:       environment,
-		WorkDir:   run.Spec.WorkDir,
-		Resources: runtimes.Resources{CPUs: run.Spec.CPUs, Memory: run.Spec.MemoryBytes},
-		Network:   runtimes.Network{Egress: run.Spec.Egress},
+		Image:                    run.Spec.Image,
+		CacheKey:                 run.Spec.CacheKey,
+		AllowPrivilegeEscalation: run.Spec.AllowPrivilegeEscalation,
+		Command:                  run.Spec.Command,
+		Env:                      environment,
+		WorkDir:                  run.Spec.WorkDir,
+		Resources:                runtimes.Resources{CPUs: run.Spec.CPUs, Memory: run.Spec.MemoryBytes},
+		Network:                  runtimes.Network{Egress: run.Spec.Egress},
 	})
 	if err != nil {
 		return instance, fmt.Errorf("instance creation failed: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return instance, err
 	}
 	if err := instance.Start(ctx); err != nil {
 		return instance, fmt.Errorf("instance start failed: %w", err)
@@ -323,6 +479,7 @@ func (m *Manager) startRun(ctx context.Context, queued *pending, run *Run) (runt
 	run.StartedAt = &now
 	run.Status = StatusRunning
 	m.mu.Lock()
+	queued.preparation.Key = ""
 	queued.run.Status = StatusRunning
 	err = m.Store.Save(run)
 	m.mu.Unlock()
@@ -402,9 +559,10 @@ func (m *Manager) collectArtifacts(run *Run, instance runtimes.Instance, directo
 var ErrUnknownRuntime = errors.New("unknown runtime")
 
 type RuntimeStatus struct {
-	Type      runtimes.Type `json:"type"`
-	Available bool          `json:"available"`
-	Reason    string        `json:"reason,omitempty"`
+	Type      runtimes.Type         `json:"type"`
+	Available bool                  `json:"available"`
+	Reason    string                `json:"reason,omitempty"`
+	WarmPools []runtimes.PoolStatus `json:"warm_pools,omitempty"`
 }
 
 func (m *Manager) CheckRuntime(ctx context.Context, kind runtimes.Type) error {
@@ -429,6 +587,9 @@ func (m *Manager) Runtimes(ctx context.Context) []RuntimeStatus {
 	result := []RuntimeStatus{}
 	for _, kind := range knownRuntimeTypes {
 		status := RuntimeStatus{Type: kind, Available: true}
+		if warm, ok := m.runtimes[kind].(*runtimes.WarmRuntime); ok {
+			status.WarmPools = warm.Status()
+		}
 		if err := m.CheckRuntime(ctx, kind); err != nil {
 			status.Available = false
 			status.Reason = err.Error()

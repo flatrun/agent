@@ -129,6 +129,9 @@ func submitRun(t *testing.T, client workspaceClient, body map[string]any) string
 func awaitRun(t *testing.T, client workspaceClient, id, want string) map[string]any {
 	t.Helper()
 	timeout := 8 * time.Second
+	if t.Name() == "TestTartRunHTTP" {
+		timeout = 4 * time.Minute
+	}
 	if strings.HasPrefix(t.Name(), "TestFirecracker") {
 		timeout = 90 * time.Second
 	}
@@ -559,7 +562,7 @@ func TestRunsHTTPRuntimeSelection(t *testing.T) {
 	var listing struct {
 		Items []runs.RuntimeStatus `json:"items"`
 	}
-	if err := json.Unmarshal(data, &listing); err != nil || status != 200 || len(listing.Items) != 2 {
+	if err := json.Unmarshal(data, &listing); err != nil || status != 200 || len(listing.Items) != 3 {
 		t.Fatalf("runtimes %d %s %v", status, data, err)
 	}
 	available := listing.Items
@@ -803,4 +806,135 @@ func (i *checkedFirecrackerInstance) Destroy(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+func TestTartRunHTTP(t *testing.T) {
+	image := os.Getenv("FLATRUN_TEST_TART_IMAGE")
+	if image == "" {
+		t.Skip("requires a local Tart VM with the guest agent")
+	}
+	server, client := setupWorkspaceTestServer(t)
+	client = client.login("admin", "admin-pass")
+	rt := &runtimes.Tart{Scope: uuid.NewString(), TartConfig: runtimes.TartConfig{Images: map[string]runtimes.TartImage{"build": {Base: image}}}}
+	manager, err := runs.NewManager(server.config.DeploymentsPath, rt, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.runsManager = manager
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Error(err)
+		}
+		ids, err := rt.Leftovers(context.Background())
+		if err != nil || len(ids) != 0 {
+			t.Errorf("leftover guests: %v, %v", ids, err)
+		}
+	})
+	id := submitRun(t, client, map[string]any{"runtime": "tart", "image": "build", "workdir": "/tmp", "egress": false, "env": map[string]string{"PROBE": "guest's value"}, "command": []string{"sh", "-ec", `test "$PROBE" = "guest's value"; uname -s > platform; cat platform`}, "artifact_paths": []string{"/tmp/platform"}})
+	result := awaitRun(t, client, id, "succeeded")
+	if artifacts, ok := result["artifacts"].([]any); !ok || len(artifacts) != 1 {
+		t.Fatalf("missing platform artifact: %v", result)
+	}
+}
+
+func TestRunMemoryBudgetHTTP(t *testing.T) {
+	s, client := setupWorkspaceTestServer(t)
+	const unit uint64 = 2040 << 20
+	m, err := runs.NewManagerWithMemoryBudget(s.config.DeploymentsPath, blockingCreateRuntime{}, 7, 7*unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.runsManager = m
+	t.Cleanup(func() {
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	admin := client.login("admin", "admin-pass")
+	for _, size := range []uint64{0, 8 * unit} {
+		code, _ := admin.do("POST", "/runs", "", map[string]any{"image": "busybox:latest", "memory_bytes": size})
+		if code != http.StatusBadRequest {
+			t.Fatalf("invalid request size %d returned %d", size, code)
+		}
+	}
+	submit := func(size uint64) string {
+		return submitRun(t, admin, map[string]any{"image": "busybox:latest", "memory_bytes": size})
+	}
+	var heavy string
+	for range 3 {
+		heavy = submit(2 * unit)
+		awaitRun(t, admin, heavy, "starting")
+	}
+	waiting := submit(2 * unit)
+	regular := submit(unit)
+	awaitRun(t, admin, regular, "starting")
+	awaitRun(t, admin, waiting, "queued")
+	if code, _ := admin.do("DELETE", "/runs/"+heavy, "", nil); code != http.StatusOK {
+		t.Fatalf("cancel returned %d", code)
+	}
+	awaitRun(t, admin, waiting, "starting")
+}
+
+type retryCleanupRuntime struct {
+	eventRuntime
+	retryStarted chan struct{}
+	allowCleanup chan struct{}
+}
+
+func (r *retryCleanupRuntime) Create(ctx context.Context, spec runtimes.Spec) (runtimes.Instance, error) {
+	if spec.Image == "cleanup-probe" {
+		return &retryCleanupInstance{runtime: r}, nil
+	}
+	return eventInstance{}, nil
+}
+
+type retryCleanupInstance struct {
+	eventInstance
+	runtime  *retryCleanupRuntime
+	attempts int
+}
+
+func (i *retryCleanupInstance) Destroy(ctx context.Context) error {
+	i.attempts++
+	if i.attempts == 1 {
+		return context.DeadlineExceeded
+	}
+	close(i.runtime.retryStarted)
+	select {
+	case <-i.runtime.allowCleanup:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestRunCleanupReleasesBudgetHTTP(t *testing.T) {
+	server, client := setupWorkspaceTestServer(t)
+	rt := &retryCleanupRuntime{eventRuntime: eventRuntime{runtimeType: runtimes.TypeDocker}, retryStarted: make(chan struct{}), allowCleanup: make(chan struct{})}
+	manager, err := runs.NewManagerWithMemoryBudget(server.config.DeploymentsPath, rt, 2, 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.runsManager = manager
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	admin := client.login("admin", "admin-pass")
+	submit := func(image string) string {
+		return submitRun(t, admin, map[string]any{"image": image, "memory_bytes": 1 << 30})
+	}
+	first := submit("cleanup-probe")
+	awaitRun(t, admin, first, "failed")
+	waiting := submit("next")
+	select {
+	case <-rt.retryStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not retry")
+	}
+	awaitRun(t, admin, waiting, "queued")
+	close(rt.allowCleanup)
+	awaitRun(t, admin, waiting, "succeeded")
+	awaitRun(t, admin, first, "failed")
 }

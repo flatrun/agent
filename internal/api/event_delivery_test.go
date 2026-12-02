@@ -33,18 +33,50 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-type eventRuntime struct{ specs chan runtimes.Spec }
+type eventRuntime struct {
+	startGate   chan struct{}
+	blockStart  atomic.Bool
+	createGate  chan struct{}
+	blockCreate atomic.Bool
+	specs       chan runtimes.Spec
+	runtimeType runtimes.Type
+}
 
-func (r *eventRuntime) Type() runtimes.Type             { return runtimes.TypeFirecracker }
+func (r *eventRuntime) Type() runtimes.Type {
+	if r.runtimeType != "" {
+		return r.runtimeType
+	}
+	return runtimes.TypeFirecracker
+}
 func (r *eventRuntime) Available(context.Context) error { return nil }
-func (r *eventRuntime) Create(_ context.Context, spec runtimes.Spec) (runtimes.Instance, error) {
+func (r *eventRuntime) Create(ctx context.Context, spec runtimes.Spec) (runtimes.Instance, error) {
 	env := map[string]string{}
 	for k, v := range spec.Env {
 		env[k] = v
 	}
 	spec.Env = env
 	r.specs <- spec
+	if r.blockCreate.Load() {
+		select {
+		case <-r.createGate:
+		case <-ctx.Done():
+		}
+	}
+	if r.blockStart.Load() {
+		return waitingStartInstance{gate: r.startGate}, nil
+	}
 	return eventInstance{}, nil
+}
+
+type waitingStartInstance struct {
+	eventInstance
+	gate chan struct{}
+}
+
+func (i waitingStartInstance) Start(ctx context.Context) error {
+	close(i.gate)
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 type eventInstance struct{}
@@ -72,12 +104,40 @@ func TestEventHTTPRunner(t *testing.T) {
 	}
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
+	var jitName atomic.Value
 	var apiCalls atomic.Int32
+	var completed atomic.Bool
+	var blockLookup atomic.Bool
+	lookupStarted := make(chan struct{})
+	resume := make(chan struct{})
+	defer close(resume)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiCalls.Add(1)
 		if r.URL.Path == "/app/installations/3456996/access_tokens" {
-			started <- struct{}{}
+			select {
+			case started <- struct{}{}:
+			default:
+			}
 			<-release
+		}
+		if r.URL.Path == "/repos/Codertocat/Hello-World/actions/jobs/289782451" {
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer ghs_16C7e42F292c6912E7710c838347Ae178B4a" {
+				t.Error("invalid job lookup")
+			}
+			if blockLookup.Load() {
+				close(lookupStarted)
+				select {
+				case <-r.Context().Done():
+					return
+				case <-resume:
+				}
+			}
+			if completed.Load() {
+				_, _ = io.WriteString(w, `{"status":"completed"}`)
+			} else {
+				_, _ = io.WriteString(w, `{"status":"queued"}`)
+			}
+			return
 		}
 		if r.Method != "POST" || r.Header.Get("Accept") != "application/vnd.github+json" {
 			t.Error("invalid API request")
@@ -108,6 +168,7 @@ func TestEventHTTPRunner(t *testing.T) {
 				Work   string   `json:"work_folder"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			jitName.Store(body.Name)
 			if !strings.HasPrefix(body.Name, "flatrun-") || body.Group != 1 || body.Work != "_work" || !reflect.DeepEqual(body.Labels, []string{"UBUNTU-latest"}) {
 				t.Errorf("JIT request: %+v", body)
 			}
@@ -127,14 +188,19 @@ func TestEventHTTPRunner(t *testing.T) {
 		}
 	}()
 	root := t.TempDir()
-	rt := &eventRuntime{specs: make(chan runtimes.Spec, 5)}
+	rt := &eventRuntime{startGate: make(chan struct{}), createGate: make(chan struct{}), specs: make(chan runtimes.Spec, 5), runtimeType: runtimes.TypeDocker}
 	manager, err := runs.NewManager(root, rt, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer manager.Close()
+	defer close(rt.createGate)
 	cfg := &config.Config{DeploymentsPath: t.TempDir(), Events: config.EventsConfig{Endpoints: []config.EventEndpoint{{Name: "ci", Provider: "github", Secret: "test-secret"}}, Subscriptions: []config.EventSubscription{{Name: "runner", Source: "github/ci", Action: "github_runner", Labels: []string{"UBUNTU-latest"}, GitHubRunner: config.GitHubRunnerSpec{TimeoutSeconds: 120}}}}}
 	cfg.Events.SetDefaults()
+	cfg.Events.Subscriptions[0].GitHubRunner.Runtime = runtimes.TypeDocker
+	cfg.Events.Subscriptions[0].GitHubRunner.Cache = true
+	cfg.Events.Subscriptions[0].GitHubRunner.AllowPrivilegeEscalation = true
+	cfg.Events.Subscriptions[0].Attributes = map[string]string{"subject": "Codertocat/Hello-World"}
 	s := &Server{config: cfg, webhooks: webhook.DefaultRegistry(), runsManager: manager, githubApp: &webhook.GitHubApp{AppID: 42, PrivateKeyFile: keyPath, BaseURL: github.URL}}
 	router := gin.New()
 	router.POST("/api/event-hooks/:endpoint", s.receiveEvent)
@@ -146,6 +212,9 @@ func TestEventHTTPRunner(t *testing.T) {
 		payload, err := os.ReadFile("../webhook/testdata/" + fixture)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if id == "own-assignment" {
+			payload = bytes.Replace(payload, []byte("GitHub Actions 5"), []byte(jitName.Load().(string)), 1)
 		}
 		req := httptest.NewRequest("POST", "/api/event-hooks/ci", bytes.NewReader(payload))
 		req.Header.Set("X-GitHub-Event", "workflow_job")
@@ -189,6 +258,9 @@ func TestEventHTTPRunner(t *testing.T) {
 	s.deliveries.wg.Wait()
 	select {
 	case spec := <-rt.specs:
+		if spec.CacheKey == "" || !spec.AllowPrivilegeEscalation || spec.Env["GOMAXPROCS"] != "2" || spec.Env["GOFLAGS"] != "-p=2" {
+			t.Fatalf("runner execution policy missing: %+v", spec)
+		}
 		if spec.Image != "ghcr.io/actions/actions-runner" || spec.WorkDir != "/home/runner" || !spec.Network.Egress || spec.Env["JIT"] != "abc123" || spec.Env["RUNNER_ALLOW_RUNASROOT"] != "1" || !reflect.DeepEqual(spec.Command, []string{"sh", "-c", `exec ./run.sh --jitconfig "$JIT"`}) {
 			t.Fatalf("runner spec: %+v", spec)
 		}
@@ -207,7 +279,7 @@ func TestEventHTTPRunner(t *testing.T) {
 	if status := deliver("in_progress.payload.json", "in_progress.payload.json", "test-secret"); status != 200 {
 		t.Fatalf("ignored duplicate: %d", status)
 	}
-	if apiCalls.Load() != 2 {
+	if apiCalls.Load() != 3 {
 		t.Fatalf("API calls: %d", apiCalls.Load())
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -225,7 +297,7 @@ func TestEventHTTPRunner(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if records[0].Runtime != runtimes.TypeFirecracker || records[0].Spec.TimeoutSeconds != 120 {
+	if records[0].Runtime != runtimes.TypeDocker || records[0].Spec.TimeoutSeconds != 120 {
 		t.Fatal("run runtime or timeout changed")
 	}
 	raw, _ := json.Marshal(records)
@@ -244,6 +316,101 @@ func TestEventHTTPRunner(t *testing.T) {
 		t.Fatal("extra run")
 	default:
 	}
+	waitCancelled := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			records, err := manager.Store.List(nil, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, r := range records {
+				if r.Status == runs.StatusCancelled {
+					count++
+				}
+			}
+			if count == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("expected %d cancelled runner requests", want)
+	}
+	completed.Store(true)
+	if deliver("late-queued", "queued.payload.json", "test-secret") != 202 {
+		t.Fatal("late delivery rejected")
+	}
+	s.deliveries.wg.Wait()
+	waitCancelled(1)
+	if apiCalls.Load() != 5 {
+		t.Fatal("finished job requested a runner")
+	}
+
+	blockLookup.Store(true)
+	if deliver("preparing", "queued.payload.json", "test-secret") != 202 {
+		t.Fatal("queue failed")
+	}
+	select {
+	case <-lookupStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("lookup did not start")
+	}
+	if deliver("waiting", "queued.payload.json", "test-secret") != 202 {
+		t.Fatal("queue failed")
+	}
+	s.deliveries.wg.Wait()
+	if deliver("finished", "completed.success.with-organization.payload.json", "test-secret") != 202 {
+		t.Fatal("completion rejected")
+	}
+	s.deliveries.wg.Wait()
+	waitCancelled(3)
+	select {
+	case <-rt.specs:
+		t.Fatal("started an obsolete runner")
+	default:
+	}
+	blockLookup.Store(false)
+	completed.Store(false)
+	rt.blockCreate.Store(true)
+	if deliver("creating", "queued.payload.json", "test-secret") != 202 {
+		t.Fatal("queue failed")
+	}
+	select {
+	case <-rt.specs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runtime creation did not start")
+	}
+	if deliver("assigned-during-create", "in_progress.payload.json", "test-secret") != 202 {
+		t.Fatal("assignment rejected")
+	}
+	s.deliveries.wg.Wait()
+	waitCancelled(4)
+	rt.blockCreate.Store(false)
+	rt.blockStart.Store(true)
+	if deliver("starting", "queued.payload.json", "test-secret") != 202 {
+		t.Fatal("queue failed")
+	}
+	select {
+	case <-rt.startGate:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup never began")
+	}
+	if deliver("own-assignment", "in_progress.payload.json", "test-secret") != 202 {
+		t.Fatal("assignment rejected")
+	}
+	s.deliveries.wg.Wait()
+	for _, record := range eventDeliveryLog(t, s) {
+		if record.ID == "own-assignment" && record.Outcome != "ignored" {
+			t.Fatal("runner cancelled its own assignment")
+		}
+	}
+	if deliver("assigned-during-start", "in_progress.payload.json", "test-secret") != 202 {
+		t.Fatal("assignment rejected")
+	}
+	s.deliveries.wg.Wait()
+	waitCancelled(5)
+
 }
 
 func TestEventReadHTTPAuthorization(t *testing.T) {

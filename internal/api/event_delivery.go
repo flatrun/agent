@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/flatrun/agent/internal/webhook"
 	"github.com/flatrun/agent/pkg/config"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type deliveryRecord = events.Delivery
@@ -83,6 +86,16 @@ func (s *Server) receiveEvent(c *gin.Context) {
 		for name, result := range record.Subscriptions {
 			outcomes[name] = result
 		}
+		if s.runsManager != nil && (event.Type == "github.workflow_job.completed" || event.Type == "github.workflow_job.in_progress") {
+			count, err := s.runsManager.CancelPending(runnerJobKey(event), event.Attribute("runner_name"))
+			if err != nil {
+				state.finish(record, "failed", outcomes)
+				return
+			}
+			if count > 0 {
+				outcome = "succeeded"
+			}
+		}
 		for _, subscription := range s.config.Events.Subscriptions {
 			if len(record.Subscriptions) > 0 && record.Subscriptions[subscription.Name] == "" {
 				continue
@@ -115,6 +128,10 @@ func (s *Server) receiveEvent(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"status": "accepted"})
 }
 
+func runnerJobKey(e events.Event) string {
+	return strings.Join([]string{e.Source, strings.ToLower(e.Attribute("subject")), e.Attribute("job_id")}, "\x00")
+}
+
 func (s *Server) actOnEvent(subscription config.EventSubscription, e events.Event, parsed *webhook.Event) error {
 	switch subscription.Action {
 	case "run", "github_runner":
@@ -123,8 +140,7 @@ func (s *Server) actOnEvent(subscription config.EventSubscription, e events.Even
 		}
 		spec := subscription.Run
 		if subscription.Action == "github_runner" {
-			r := subscription.GitHubRunner
-			spec = runs.Spec{Runtime: r.Runtime, Image: r.Image, TimeoutSeconds: r.TimeoutSeconds, CPUs: r.CPUs, MemoryBytes: r.MemoryBytes}
+			spec = runnerSpec(subscription, e.Attribute("subject"), e.Attribute("branch"))
 		}
 		spec.Env = make(map[string]string, len(subscription.Run.Env)+5)
 		for k, v := range subscription.Run.Env {
@@ -136,8 +152,7 @@ func (s *Server) actOnEvent(subscription config.EventSubscription, e events.Even
 		spec.Env["FLATRUN_EVENT_TYPE"] = e.Type
 		spec.Env["FLATRUN_EVENT_SUBJECT"] = e.Attribute("subject")
 
-		secrets := map[string]string{}
-		defer clear(secrets)
+		var preparation runs.Preparation
 		if subscription.Action == "github_runner" {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
@@ -149,17 +164,35 @@ func (s *Server) actOnEvent(subscription config.EventSubscription, e events.Even
 				log.Printf("Event runner delivery failed: runtime %s unavailable: %v", spec.Runtime, err)
 				return fmt.Errorf("runner runtime %s unavailable: %w", spec.Runtime, err)
 			}
-			jit, err := app.JIT(ctx, e, subscription.GitHubRunner.RunnerGroupID, subscription.Labels)
-			if err != nil {
-				return err
-			}
-			secrets["JIT"] = jit
+			runnerName := "flatrun-" + uuid.NewString()
+			preparation = runs.Preparation{Key: runnerJobKey(e), Assignee: runnerName, Apply: func(ctx context.Context, secrets map[string]string) (bool, error) {
+				ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+				defer cancel()
+				jit, err := app.JIT(ctx, e, runnerName, subscription.GitHubRunner.RunnerGroupID, subscription.Labels)
+				if err != nil || jit == "" {
+					return false, err
+				}
+				secrets["JIT"] = jit
+				return true, nil
+			}}
 			spec.Command = []string{"sh", "-c", `exec ./run.sh --jitconfig "$JIT"`}
-			spec.WorkDir = "/home/runner"
+			spec.WorkDir = subscription.GitHubRunner.WorkDir
+			if spec.WorkDir == "" {
+				spec.WorkDir = "/home/runner"
+			}
 			spec.Egress = true
 			spec.Env["RUNNER_ALLOW_RUNASROOT"] = "1"
+			if spec.CPUs > 0 {
+				parallel := strconv.Itoa(max(1, int(math.Floor(spec.CPUs))))
+				if spec.Env["GOMAXPROCS"] == "" {
+					spec.Env["GOMAXPROCS"] = parallel
+				}
+				if spec.Env["GOFLAGS"] == "" {
+					spec.Env["GOFLAGS"] = "-p=" + parallel
+				}
+			}
 		}
-		_, err := s.runsManager.Submit(0, "events", spec, secrets)
+		_, err := s.runsManager.SubmitPrepared(0, "events", spec, nil, preparation)
 		return err
 	case "deploy", "preview":
 		deployment, err := s.manager.GetDeployment(subscription.Deployment)
