@@ -34,6 +34,8 @@ import (
 )
 
 type eventRuntime struct {
+	createGate  chan struct{}
+	blockCreate atomic.Bool
 	specs       chan runtimes.Spec
 	runtimeType runtimes.Type
 }
@@ -45,13 +47,19 @@ func (r *eventRuntime) Type() runtimes.Type {
 	return runtimes.TypeFirecracker
 }
 func (r *eventRuntime) Available(context.Context) error { return nil }
-func (r *eventRuntime) Create(_ context.Context, spec runtimes.Spec) (runtimes.Instance, error) {
+func (r *eventRuntime) Create(ctx context.Context, spec runtimes.Spec) (runtimes.Instance, error) {
 	env := map[string]string{}
 	for k, v := range spec.Env {
 		env[k] = v
 	}
 	spec.Env = env
 	r.specs <- spec
+	if r.blockCreate.Load() {
+		select {
+		case <-r.createGate:
+		case <-ctx.Done():
+		}
+	}
 	return eventInstance{}, nil
 }
 
@@ -162,12 +170,13 @@ func TestEventHTTPRunner(t *testing.T) {
 		}
 	}()
 	root := t.TempDir()
-	rt := &eventRuntime{specs: make(chan runtimes.Spec, 5), runtimeType: runtimes.TypeDocker}
+	rt := &eventRuntime{createGate: make(chan struct{}), specs: make(chan runtimes.Spec, 5), runtimeType: runtimes.TypeDocker}
 	manager, err := runs.NewManager(root, rt, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer manager.Close()
+	defer close(rt.createGate)
 	cfg := &config.Config{DeploymentsPath: t.TempDir(), Events: config.EventsConfig{Endpoints: []config.EventEndpoint{{Name: "ci", Provider: "github", Secret: "test-secret"}}, Subscriptions: []config.EventSubscription{{Name: "runner", Source: "github/ci", Action: "github_runner", Labels: []string{"UBUNTU-latest"}, GitHubRunner: config.GitHubRunnerSpec{TimeoutSeconds: 120}}}}}
 	cfg.Events.SetDefaults()
 	cfg.Events.Subscriptions[0].GitHubRunner.Runtime = runtimes.TypeDocker
@@ -340,6 +349,22 @@ func TestEventHTTPRunner(t *testing.T) {
 		t.Fatal("started an obsolete runner")
 	default:
 	}
+	blockLookup.Store(false)
+	completed.Store(false)
+	rt.blockCreate.Store(true)
+	if deliver("creating", "queued.payload.json", "test-secret") != 202 {
+		t.Fatal("queue failed")
+	}
+	select {
+	case <-rt.specs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runtime creation did not start")
+	}
+	if deliver("assigned-during-create", "in_progress.payload.json", "test-secret") != 202 {
+		t.Fatal("assignment rejected")
+	}
+	s.deliveries.wg.Wait()
+	waitCancelled(4)
 
 }
 
