@@ -19,6 +19,7 @@ import (
 	"github.com/flatrun/agent/internal/webhook"
 	"github.com/flatrun/agent/pkg/config"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 type deliveryRecord = events.Delivery
@@ -86,7 +87,7 @@ func (s *Server) receiveEvent(c *gin.Context) {
 			outcomes[name] = result
 		}
 		if s.runsManager != nil && (event.Type == "github.workflow_job.completed" || event.Type == "github.workflow_job.in_progress") {
-			count, err := s.runsManager.CancelPending(runnerJobKey(event))
+			count, err := s.runsManager.CancelPending(runnerJobKey(event), event.Attribute("runner_name"))
 			if err != nil {
 				state.finish(record, "failed", outcomes)
 				return
@@ -163,10 +164,11 @@ func (s *Server) actOnEvent(subscription config.EventSubscription, e events.Even
 				log.Printf("Event runner delivery failed: runtime %s unavailable: %v", spec.Runtime, err)
 				return fmt.Errorf("runner runtime %s unavailable: %w", spec.Runtime, err)
 			}
-			preparation = runs.Preparation{Key: runnerJobKey(e), Apply: func(ctx context.Context, secrets map[string]string) (bool, error) {
+			runnerName := "flatrun-" + uuid.NewString()
+			preparation = runs.Preparation{Key: runnerJobKey(e), Assignee: runnerName, Apply: func(ctx context.Context, secrets map[string]string) (bool, error) {
 				ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 				defer cancel()
-				jit, err := app.JIT(ctx, e, subscription.GitHubRunner.RunnerGroupID, subscription.Labels)
+				jit, err := app.JIT(ctx, e, runnerName, subscription.GitHubRunner.RunnerGroupID, subscription.Labels)
 				if err != nil || jit == "" {
 					return false, err
 				}
