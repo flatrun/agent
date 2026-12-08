@@ -266,3 +266,18 @@ FlatRun is open source and moving fast. If the flat-file approach resonates, the
 ## License
 
 MIT License. See [LICENSE](LICENSE).
+
+### On-demand Compose workers
+
+Configure a worker pool in the agent configuration and restart the agent. List the always-running worker first, followed by the services it may wake. Five names allow five workers in total. Each service must have one container.
+
+```yaml
+worker_pools:
+  - deployment: example
+    services: [worker, worker-2, worker-3, worker-4, worker-5]
+    min_available_bytes: 1073741824
+```
+
+The first worker publishes a JSON object at `/tmp/worker-demand.json` inside its container. Set `workers` to the total number of jobs running or ready to run and `observed_at` to Unix time in seconds. Replace the file atomically. The agent reads it every 15 seconds and ignores reports more than a minute old. Choose a memory threshold that covers the next worker's peak usage and the headroom the host needs.
+
+Deploy the first worker with its normal restart policy. Configure the extra workers to finish their current job, exit after an idle period and stay stopped after a clean exit. The agent starts at most one extra container per tick. Stopping the first worker suspends wakeups for that pool.

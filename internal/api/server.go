@@ -441,6 +441,9 @@ func New(cfg *config.Config, configPath string) *Server {
 	sleepContext, cancelSleep := context.WithCancel(context.Background())
 	s.sleepCancel = cancelSleep
 	go s.runSleepLoop(sleepContext)
+	if len(cfg.WorkerPools) > 0 {
+		go s.runWorkerPools(sleepContext, cfg.WorkerPools)
+	}
 
 	if s.autoscaleStore != nil {
 		autoscaleContext, cancelAutoscale := context.WithCancel(context.Background())
