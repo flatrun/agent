@@ -95,7 +95,9 @@ func nextPoolWorker(services map[string]container.Summary, slots []string, repor
 	for _, name := range slots {
 		svc := services[name]
 		switch svc.State {
-		case container.StateRunning, container.StateRestarting, container.StatePaused:
+		case container.StatePaused:
+			continue
+		case container.StateRunning, container.StateRestarting:
 			active++
 		case "", container.StateExited, container.StateCreated:
 			if next == "" && name != slots[0] {

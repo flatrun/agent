@@ -30,6 +30,10 @@ func TestWorkerPoolDemand(t *testing.T) {
 			t.Errorf("%s: got %q, %v", tc.report, got, err)
 		}
 	}
+	services[slots[2]] = container.Summary{ID: slots[2], State: container.StatePaused}
+	if got, err := nextPoolWorker(services, slots, `{"workers":2,"observed_at":1800000000}`, now); err != nil || got != "worker-2" {
+		t.Fatalf("paused worker: %q, %v", got, err)
+	}
 	for i := range services {
 		services[i] = container.Summary{ID: i, State: container.StateRunning}
 	}
