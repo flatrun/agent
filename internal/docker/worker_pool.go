@@ -22,6 +22,15 @@ func (m *Manager) WakePoolWorker(ctx context.Context, deployment string, slots [
 	if err != nil {
 		return false, err
 	}
+	declared := make(map[string]int, len(d.Services))
+	for _, service := range d.Services {
+		declared[service.Name] = service.Replicas
+	}
+	for _, name := range slots {
+		if declared[name] != 1 {
+			return false, fmt.Errorf("worker service %q must declare exactly one replica", name)
+		}
+	}
 	containers, err := m.apiClient.ListServiceContainers(ctx, m.executor.getProjectName(d.Path))
 	if err != nil {
 		return false, err
@@ -61,11 +70,11 @@ func (m *Manager) WakePoolWorker(ctx context.Context, deployment string, slots [
 	if err != nil {
 		return false, err
 	}
-	id, err := nextPoolWorker(services, slots, string(report), time.Now())
-	if err != nil || id == "" {
+	service, err := nextPoolWorker(services, slots, string(report), time.Now())
+	if err != nil || service == "" {
 		return false, err
 	}
-	err = m.apiClient.cli.ContainerStart(ctx, id, container.StartOptions{})
+	_, err = m.executor.runCompose(d.Path, []RunOption{WithContext(ctx)}, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--", service)
 	return err == nil, err
 }
 
@@ -88,9 +97,9 @@ func nextPoolWorker(services map[string]container.Summary, slots []string, repor
 		switch svc.State {
 		case container.StateRunning, container.StateRestarting, container.StatePaused:
 			active++
-		case container.StateExited, container.StateCreated:
+		case "", container.StateExited, container.StateCreated:
 			if next == "" && name != slots[0] {
-				next = svc.ID
+				next = name
 			}
 		default:
 			return "", fmt.Errorf("missing or unavailable worker service %q", name)

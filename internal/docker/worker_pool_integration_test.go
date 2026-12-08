@@ -26,8 +26,12 @@ services:
   warm: &worker
     image: python:3.12-slim
     command: [sleep, '300']
-  extra: *worker
-  reserve: *worker
+  extra:
+    <<: *worker
+    profiles: [burst]
+  reserve:
+    <<: *worker
+    profiles: [burst]
 `, name)
 	if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte(spec), 0600); err != nil {
 		t.Fatal(err)
@@ -42,9 +46,11 @@ services:
 		}
 		return strings.TrimSpace(string(out))
 	}
-	t.Cleanup(func() { compose("down", "--timeout", "1") })
-	compose("create", "--pull", "never")
-	compose("start", "warm")
+	t.Cleanup(func() { compose("--profile", "burst", "down", "--timeout", "1") })
+	compose("up", "-d", "--pull", "never")
+	if got := compose("ps", "--all", "--services"); got != "warm" {
+		t.Fatalf("initial services: %s", got)
+	}
 	compose("exec", "-T", "warm", "python", "-c", `import json,time; open("/tmp/worker-demand.json","w").write(json.dumps({"workers":2,"observed_at":int(time.time())}))`)
 	manager := NewManager(root)
 	slots := []string{"warm", "extra", "reserve"}
