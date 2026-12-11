@@ -80,6 +80,14 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Verify worker pool lifecycle
+        env:
+          FLATRUN_TEST_WORKER_POOL: '1'
+        run: |
+          docker pull python:3.12-slim
+          docker pull redis:7-alpine
+          go test ./internal/api ./internal/docker -run 'WorkerPool|PoolWorker|ManagedWorkers' -count=1
+
       - name: Start E2E environment
         run: make test-e2e-setup
 

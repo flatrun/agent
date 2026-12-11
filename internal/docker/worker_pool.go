@@ -50,32 +50,40 @@ func (m *Manager) WakePoolWorker(ctx context.Context, deployment string, slots [
 	if warm.State != container.StateRunning {
 		return false, nil
 	}
-	stream, stat, err := m.apiClient.cli.CopyFromContainer(ctx, warm.ID, "/tmp/worker-demand.json")
+	report, err := m.readDemandFile(ctx, warm.ID)
 	if err != nil {
 		return false, err
 	}
-	defer stream.Close()
-	if !stat.Mode.IsRegular() || stat.Size > 256 {
-		return false, fmt.Errorf("expected a worker demand file of at most 256 bytes")
-	}
-	archive := tar.NewReader(io.LimitReader(stream, 8192))
-	header, err := archive.Next()
-	if err != nil {
-		return false, err
-	}
-	if header.Typeflag != tar.TypeReg || header.Size != stat.Size {
-		return false, fmt.Errorf("invalid worker demand file")
-	}
-	report, err := io.ReadAll(archive)
-	if err != nil {
-		return false, err
-	}
-	service, err := nextPoolWorker(services, slots, string(report), time.Now())
+	service, err := nextPoolWorker(services, slots, report, time.Now())
 	if err != nil || service == "" {
 		return false, err
 	}
 	_, err = m.executor.runCompose(d.Path, []RunOption{WithContext(ctx)}, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--", service)
 	return err == nil, err
+}
+
+func (m *Manager) readDemandFile(ctx context.Context, id string) (string, error) {
+	stream, stat, err := m.apiClient.cli.CopyFromContainer(ctx, id, "/tmp/worker-demand.json")
+	if err != nil {
+		return "", err
+	}
+	defer stream.Close()
+	if !stat.Mode.IsRegular() || stat.Size > 256 {
+		return "", fmt.Errorf("expected a worker demand file of at most 256 bytes")
+	}
+	archive := tar.NewReader(io.LimitReader(stream, 8192))
+	header, err := archive.Next()
+	if err != nil {
+		return "", err
+	}
+	if header.Typeflag != tar.TypeReg || header.Size != stat.Size {
+		return "", fmt.Errorf("invalid worker demand file")
+	}
+	report, err := io.ReadAll(archive)
+	if err != nil {
+		return "", err
+	}
+	return string(report), nil
 }
 
 func nextPoolWorker(services map[string]container.Summary, slots []string, report string, now time.Time) (string, error) {

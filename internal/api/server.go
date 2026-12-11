@@ -83,6 +83,7 @@ import (
 )
 
 type Server struct {
+	workerPoolCursor   int
 	config             *config.Config
 	configPath         string
 	router             *gin.Engine
@@ -2423,6 +2424,9 @@ func (s *Server) updateDeploymentMetadata(c *gin.Context) {
 		return
 	}
 	if _, sent := sentFields["worker_pools"]; sent {
+		if !s.requireDeploymentAccess(c, name, auth.AccessLevelAdmin) {
+			return
+		}
 		if err := validateWorkerPools(incoming.WorkerPools, deployment.Services); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
