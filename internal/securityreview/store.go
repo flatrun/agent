@@ -345,6 +345,16 @@ func (s *Store) Approve(dep, id, base, deploymentRevision, profileRevision, acto
 	}
 	return state, tx.Commit()
 }
+func checkQueueCapacity(tx *sql.Tx, r Report) error {
+	var count int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM reports WHERE deployment=? AND id<>? AND json_extract(body,'$.status')='queued'", r.Deployment, r.ID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= 100 {
+		return ErrBacklog
+	}
+	return nil
+}
 func (s *Store) SaveReport(r Report) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -355,12 +365,8 @@ func (s *Store) SaveReport(r Report) error {
 		return err
 	}
 	if r.Status == "queued" {
-		var count int
-		if err = tx.QueryRow("SELECT COUNT(*) FROM reports WHERE deployment=? AND id<>? AND json_extract(body,'$.status')='queued'", r.Deployment, r.ID).Scan(&count); err != nil {
+		if err = checkQueueCapacity(tx, r); err != nil {
 			return err
-		}
-		if count >= 100 {
-			return ErrBacklog
 		}
 	}
 	var holds int

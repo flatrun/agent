@@ -214,3 +214,28 @@ func TestScheduleCoalescesLongOutage(t *testing.T) {
 		t.Fatal("missing explicit historical gaps", coalesced)
 	}
 }
+
+func TestScheduledRecoverySharesManualQueueCapacity(t *testing.T) {
+	store := testStore(t)
+	proposal, err := store.Propose("shop", "", "deployment", "operator", securityprofile.Draft("unknown"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Approve("shop", proposal.ID, "", "deployment", proposal.ProfileRevision, "user:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(store, Runner{}, nil, nil)
+	for i := 0; i < 99; i++ {
+		if _, err = engine.Queue("shop", "incremental", state.Revision, "deployment"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = engine.Schedule(state.Approval.ApprovedAt.Add(2 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = store.db.QueryRow("SELECT COUNT(*) FROM reports WHERE deployment='shop'").Scan(&count); err != nil || count != 100 {
+		t.Fatalf("queued %d, error %v", count, err)
+	}
+}

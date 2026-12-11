@@ -492,6 +492,14 @@ func (e *Engine) Schedule(now time.Time) error {
 					}
 					return err
 				}
+				if err = checkQueueCapacity(tx, r); err != nil {
+					tx.Rollback()
+					if errors.Is(err, ErrBacklog) {
+						backlog = 100
+						break
+					}
+					return err
+				}
 				if _, err = tx.Exec("INSERT OR IGNORE INTO reports VALUES (?,?,?,?)", r.Deployment, r.ID, r.RequestedAt.Format(time.RFC3339Nano), body); err == nil {
 					_, err = tx.Exec("INSERT INTO schedule_ticks VALUES (?,?,?,?) ON CONFLICT(deployment,mode,revision) DO UPDATE SET last_due=excluded.last_due", entry.dep, mode, revision, due.Format(time.RFC3339Nano))
 				}
@@ -502,6 +510,7 @@ func (e *Engine) Schedule(now time.Time) error {
 				if err = tx.Commit(); err != nil {
 					return err
 				}
+				backlog++
 				last = due
 			}
 		}
