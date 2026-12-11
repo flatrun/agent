@@ -198,12 +198,14 @@ func applyContainers(deployment *models.Deployment, containers []container.Summa
 }
 
 type Manager struct {
-	discovery      *Discovery
-	executor       *ComposeExecutor
-	apiClient      *APIClient
-	basePath       string
-	cleanupTimeout time.Duration
-	mu             sync.RWMutex
+	drainingWorkers map[string]bool
+	poolIdleSince   map[string]time.Time
+	discovery       *Discovery
+	executor        *ComposeExecutor
+	apiClient       *APIClient
+	basePath        string
+	cleanupTimeout  time.Duration
+	mu              sync.RWMutex
 
 	overlayMu        sync.Mutex
 	overlayValidator func(deploymentPath, candidate string) error

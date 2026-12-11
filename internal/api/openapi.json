@@ -18186,11 +18186,18 @@
           "type": {
             "type": "string"
           },
+          "worker_pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/models.WorkerPool"
+            }
+          },
           "workspace": {
             "type": "string"
           }
         },
         "x-property-order": [
+          "worker_pools",
           "name",
           "type",
           "kind",
@@ -18399,6 +18406,82 @@
           "previews",
           "builder",
           "last_revision"
+        ]
+      },
+      "models.WorkerPool": {
+        "type": "object",
+        "properties": {
+          "drain_on_term": {
+            "type": "boolean"
+          },
+          "idle_seconds": {
+            "type": "integer"
+          },
+          "jobs_per_worker": {
+            "type": "integer"
+          },
+          "lane": {
+            "type": "string"
+          },
+          "max": {
+            "type": "integer"
+          },
+          "min": {
+            "type": "integer"
+          },
+          "probe_service": {
+            "type": "string"
+          },
+          "processing_list": {
+            "type": "string"
+          },
+          "ready_list": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "type": {
+            "type": "string"
+          },
+          "worker_memory_bytes": {
+            "type": "integer"
+          }
+        },
+        "x-property-order": [
+          "ready_list",
+          "processing_list",
+          "jobs_per_worker",
+          "services",
+          "type",
+          "service",
+          "probe_service",
+          "min",
+          "max",
+          "lane",
+          "idle_seconds",
+          "drain_on_term",
+          "worker_memory_bytes"
+        ],
+        "x-columns": [
+          "ready_list",
+          "processing_list",
+          "jobs_per_worker",
+          "type",
+          "service",
+          "probe_service",
+          "min",
+          "max",
+          "lane",
+          "idle_seconds",
+          "drain_on_term",
+          "worker_memory_bytes"
         ]
       },
       "notify.Config": {

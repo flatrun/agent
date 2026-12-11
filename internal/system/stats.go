@@ -54,7 +54,7 @@ func GetSystemStats() (*SystemStats, error) {
 		stats.CPU = *cpu
 	}
 
-	mem, err := getMemoryStats()
+	mem, err := GetMemoryStats()
 	if err == nil {
 		stats.Memory = *mem
 	}
@@ -143,7 +143,7 @@ func getCPUCores() int {
 	return cores
 }
 
-func getMemoryStats() (*MemoryStats, error) {
+func GetMemoryStats() (*MemoryStats, error) {
 	file, err := os.Open("/proc/meminfo")
 	if err != nil {
 		return nil, err
