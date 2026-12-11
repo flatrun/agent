@@ -40,6 +40,14 @@ Collector sources are in `collectors/v1`. Build a collector image from an admini
 
 Runtime inventory reads Composer, npm and Python distribution metadata. Go inventory reads binary build metadata and excludes build settings and linker flags from results. Lockfile declarations and path-derived package identities are distinguished from installed metadata. Unsupported package formats remain gaps. Source calls, handler overrides and attachment indicators require runtime and policy context; they are not proof of a vulnerability.
 
+## Planning an HTTP evidence exporter
+
+HTTP evidence collection is a proposed extension. Start with a single operator-configured, read-only exporter that serves a cached, sanitized summary. Give the producer a fixed refresh interval and a bounded query. A small response can still cost the application an expensive database query.
+
+For a staging trial, start with one request per deployment every 30 minutes, one request in flight per host, a five-second deadline, and a 256 KiB cap on the decoded body. Disable redirects, link following and automatic retries. Stagger requests across deployments and delay the next attempt after throttling or errors. Enforce target and byte limits across the host as well as within each request. Record stale, skipped and truncated observations as coverage gaps. The model receives the summary and evidence references. The operator chooses the exporter and approves changes to its scope.
+
+Compare application request latency, errors and database load with the exporter disabled and enabled under the same traffic. Exercise an oversized response, slow response, throttling and a restart with pending work. Require bounded memory, at most one pending refresh per deployment, and recovery without a catch-up burst before enabling collection in production. [Prometheus scrape configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/) documents related timeout, response size, sample and target controls.
+
 ## Coverage and findings
 
 Writable execution requires both effective production-writer permissions and an applicable handler or loader. A writable directory, an executable bit or a script-looking filename alone does not establish a vulnerability.
