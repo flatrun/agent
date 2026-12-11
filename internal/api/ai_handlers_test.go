@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/flatrun/agent/internal/ai"
 	"github.com/flatrun/agent/pkg/models"
@@ -292,6 +293,8 @@ func TestAIRuntimeApplierSwapsProvider(t *testing.T) {
 	if s.aiProvider == nil {
 		t.Fatal("provider not constructed by runtime applier")
 	}
+	_, reviewContext, release := s.beginReviewModel(context.Background())
+	defer release()
 
 	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/config/ai.enabled",
 		map[string]interface{}{"value": false})
@@ -300,5 +303,13 @@ func TestAIRuntimeApplierSwapsProvider(t *testing.T) {
 	}
 	if s.aiProvider != nil {
 		t.Error("provider not torn down when disabled")
+	}
+	if s.currentAIProvider() != nil {
+		t.Error("review model retained disabled provider")
+	}
+	select {
+	case <-reviewContext.Done():
+	case <-time.After(time.Second):
+		t.Fatal("disabling model did not cancel review requests")
 	}
 }

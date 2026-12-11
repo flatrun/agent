@@ -104,7 +104,7 @@ func (d *Detector) Classify(event *IngestEvent) *SecurityEvent {
 		message = GetSuspiciousPathDescription(event.RequestPath)
 
 	// Suspicious path with any status
-	case IsSuspiciousPath(event.RequestPath) && event.StatusCode != 200:
+	case IsSuspiciousPath(event.RequestPath):
 		eventType = EventTypeSuspiciousPath
 		severity = SeverityLow
 		message = GetSuspiciousPathDescription(event.RequestPath)
@@ -158,7 +158,9 @@ func (d *Detector) trackRequest(ip string, event *IngestEvent) bool {
 	}
 
 	// Track hits per path
-	window.pathHits[event.RequestPath]++
+	if event.StatusCode >= 400 || !IsSuspiciousPath(event.RequestPath) || IsScanner(event.UserAgent) {
+		window.pathHits[event.RequestPath]++
+	}
 
 	// Track 404 responses (probing for files/paths)
 	if event.StatusCode == 404 {

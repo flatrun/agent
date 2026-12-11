@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0-beta.16] - 2026-12-11
+
+### Added
+- Projects can scale Compose workers from queue demand, share host memory, and drain workers after their jobs finish. Pool settings apply without an agent restart.
+- Disposable runners support Tart, reusable build dependencies, and warm Firecracker capacity.
+- Deployment owners can approve evidence collection for report-only security reviews. Reviews identify gaps when historical evidence is unavailable.
+
+### Upgrading
+- New management configurations require authentication. Configure public listeners explicitly. Existing installations retain their listener settings during upgrade.
+
 ## [0.4.0-beta.15] - 2026-11-10
 
 ### Added

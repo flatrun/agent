@@ -81,7 +81,11 @@ func (s *Server) advanceSession(c *gin.Context, sess *ai.Session) error {
 // tool without pausing: it is for headless (scheduled) runs, where the actor's
 // permission grant, not a human, is the gate. Interactive turns pass false.
 func (s *Server) advanceSessionWith(c *gin.Context, sess *ai.Session, autoApprove bool) error {
-	engine := ai.NewCapturingEngine(s.aiProvider)
+	provider := s.currentAIProvider()
+	if provider == nil {
+		return ai.ErrDisabled
+	}
+	engine := ai.NewCapturingEngine(provider)
 	runner := s.aiRunner(c, sess, engine, autoApprove)
 	conv := &agents.Conversation{Messages: ai.MessagesToAgents(sess.Messages)}
 	from := len(conv.Messages)
@@ -248,7 +252,7 @@ func (s *Server) sessionResponse(c *gin.Context, sess *ai.Session) {
 }
 
 func (s *Server) aiRequireEnabled(c *gin.Context) bool {
-	if s.aiProvider == nil {
+	if s.currentAIProvider() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AI assistant is not enabled", "code": "ai_disabled"})
 		return false
 	}
@@ -433,7 +437,12 @@ func (s *Server) approveAISessionTools(c *gin.Context) {
 			decisions[call.ID] = true
 		}
 	}
-	engine := ai.NewCapturingEngine(s.aiProvider)
+	provider := s.currentAIProvider()
+	if provider == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": ai.ErrDisabled.Error()})
+		return
+	}
+	engine := ai.NewCapturingEngine(provider)
 	runner := s.aiRunner(c, sess, engine, false)
 	conv := &agents.Conversation{Messages: ai.MessagesToAgents(sess.Messages)}
 	from := len(conv.Messages)

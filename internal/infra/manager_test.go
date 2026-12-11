@@ -10,6 +10,24 @@ import (
 	"github.com/flatrun/agent/templates"
 )
 
+func TestDockerHostIPRejectsUnreachablePrivateListeners(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, address := range []string{"127.0.0.1", "::1", "0.0.0.0", "::", "localhost", "203.0.113.1"} {
+		t.Run(address, func(t *testing.T) {
+			cfg := &config.Config{API: config.APIConfig{PrivateHost: address}}
+			if got := NewManager(cfg).GetDockerHostIP(); got != "172.17.0.1" {
+				t.Fatalf("unreachable listener used as container host: %s", got)
+			}
+		})
+	}
+	for _, address := range []string{"172.20.0.1", "fd00::1"} {
+		cfg := &config.Config{API: config.APIConfig{PrivateHost: address}}
+		if got := NewManager(cfg).GetDockerHostIP(); got != address {
+			t.Fatalf("private interface ignored: %s", got)
+		}
+	}
+}
+
 func TestSetNginxRealtimeCapture(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "infra-test-*")
 	if err != nil {

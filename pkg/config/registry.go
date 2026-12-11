@@ -20,6 +20,7 @@ type Entry struct {
 }
 
 var hiddenKeys = map[string]bool{
+	"security.internal_api_token":        true,
 	"auth.jwt_secret":                    true,
 	"events.endpoints":                   true,
 	"events.github_app.app_id":           true,
@@ -70,8 +71,16 @@ func Get(cfg *Config, key string) (Entry, error) {
 }
 
 func Set(cfg *Config, key string, raw interface{}) error {
-	if hiddenKeys[key] || key == "events" || strings.HasPrefix(key, "events.") {
+	if key == "events" || strings.HasPrefix(key, "events.") {
 		return fmt.Errorf("config key %q is not editable through this API", key)
+	}
+	if key == "config_version" || key == "docker_socket" || key == "security_reviews" || strings.HasPrefix(key, "security_reviews.") {
+		return fmt.Errorf("config key %q requires local administrator configuration", key)
+	}
+	for hidden := range hiddenKeys {
+		if key == hidden || strings.HasPrefix(hidden, key+".") {
+			return fmt.Errorf("config key %q is not editable through this API", key)
+		}
 	}
 	field, err := resolveField(reflect.ValueOf(cfg).Elem(), reflect.TypeOf(*cfg), key)
 	if err != nil {

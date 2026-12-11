@@ -86,3 +86,7 @@ Catalog templates ship a file, so their logos show on servers without internet. 
 A project's file is served at `/api/projects/<name>/logo`. `PUT` on that path stores an upload as `.flatrun/logo.<ext>` in the project's folder and sets `logo` to it; `DELETE` clears `logo` and removes the upload. A project created from a template gets its own copy of the template's logo and records the template's id as `template`.
 
 With no `logo`, the dashboard shows the logo of a template running the same image, then an icon for the image itself.
+
+## Security review profiles
+
+A template can supply a draft security profile. A deployment owner approves its scope before collection starts. See [Security reviews](SECURITY.md).

@@ -8,6 +8,7 @@ import (
 
 	"github.com/flatrun/agent/internal/access"
 	"github.com/flatrun/agent/internal/secrets"
+	"github.com/flatrun/agent/internal/securityreview"
 	"github.com/flatrun/agent/internal/workspace"
 	"github.com/flatrun/agent/pkg/models"
 	"github.com/gin-gonic/gin"
@@ -59,6 +60,24 @@ func (s *Server) applyDeploymentDelete(name string, opts deploymentDeleteOptions
 
 	var deletedItems []string
 
+	s.securityReviewMu.Lock()
+	reviewStore := s.securityReviewStore
+	if reviewStore == nil && s.config.SecurityReviews.StatePath != "" {
+		var err error
+		reviewStore, err = securityreview.NewStore(s.config.SecurityReviews.StatePath, s.config.DeploymentsPath)
+		if err != nil {
+			s.securityReviewMu.Unlock()
+			return deletedItems, err
+		}
+		s.securityReviewStore = reviewStore
+	}
+	s.securityReviewMu.Unlock()
+	if reviewStore != nil {
+		if err := reviewStore.RetireDeployment(name); err != nil {
+			return deletedItems, err
+		}
+	}
+
 	if opts.DeleteVhost {
 		if err := s.proxyOrchestrator.TeardownDeployment(name); err != nil {
 			log.Printf("Warning: failed to teardown proxy for %s: %v", name, err)
@@ -103,6 +122,9 @@ func (s *Server) applyDeploymentDelete(name string, opts deploymentDeleteOptions
 	}
 
 	if err := s.manager.DeleteDeployment(name); err != nil {
+		if reviewStore != nil {
+			return deletedItems, fmt.Errorf("deletion failed after security review state was retired; approve a new profile before collection resumes: %w", err)
+		}
 		return deletedItems, err
 	}
 	if deployment != nil && deployment.Metadata != nil && deployment.Metadata.Source != nil &&
