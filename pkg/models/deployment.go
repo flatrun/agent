@@ -66,11 +66,17 @@ func ApplyServiceDomains(services []Service, meta *ServiceMetadata) {
 	}
 }
 
+type WorkerPool struct {
+	Services          []string `yaml:"services" json:"services"`
+	WorkerMemoryBytes uint64   `yaml:"worker_memory_bytes" json:"worker_memory_bytes"`
+}
+
 type ServiceMetadata struct {
-	Name string `yaml:"name" json:"name"`
-	Type string `yaml:"type" json:"type"`
-	Kind string `yaml:"kind,omitempty" json:"kind,omitempty"`
-	Logo Logo   `yaml:"logo,omitempty" json:"logo,omitempty"`
+	WorkerPools []WorkerPool `yaml:"worker_pools,omitempty" json:"worker_pools,omitempty"`
+	Name        string       `yaml:"name" json:"name"`
+	Type        string       `yaml:"type" json:"type"`
+	Kind        string       `yaml:"kind,omitempty" json:"kind,omitempty"`
+	Logo        Logo         `yaml:"logo,omitempty" json:"logo,omitempty"`
 	// Template is the template the project was created from.
 	Template   string      `yaml:"template,omitempty" json:"template,omitempty"`
 	LogSources []LogSource `yaml:"log_sources,omitempty" json:"log_sources,omitempty"`

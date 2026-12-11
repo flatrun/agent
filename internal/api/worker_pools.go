@@ -2,29 +2,38 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
 	"github.com/flatrun/agent/internal/system"
-	"github.com/flatrun/agent/pkg/config"
+	"github.com/flatrun/agent/pkg/models"
 )
 
-func (s *Server) runWorkerPools(ctx context.Context, pools []config.WorkerPool) {
-	assigned := make(map[[2]string]bool)
+func validateWorkerPools(pools []models.WorkerPool, services []models.Service) error {
+	replicas := make(map[string]int, len(services))
+	for _, service := range services {
+		replicas[service.Name] = service.Replicas
+	}
+	used := make(map[string]bool)
 	for _, pool := range pools {
-		if len(pool.Services) < 2 || pool.Deployment == "" || pool.MinAvailableBytes == 0 {
-			log.Print("Worker pools require a deployment, at least two services and a memory threshold")
-			return
+		if len(pool.Services) < 2 || pool.WorkerMemoryBytes == 0 {
+			return fmt.Errorf("worker pools require at least two services and a positive worker_memory_bytes")
 		}
-		for _, service := range pool.Services {
-			key := [2]string{pool.Deployment, service}
-			if service == "" || assigned[key] {
-				log.Printf("Invalid or overlapping worker pool service in %s", pool.Deployment)
-				return
+		for _, name := range pool.Services {
+			if replicas[name] != 1 {
+				return fmt.Errorf("worker service %q must declare exactly one replica in this deployment", name)
 			}
-			assigned[key] = true
+			if used[name] {
+				return fmt.Errorf("worker service %q belongs to more than one slot", name)
+			}
+			used[name] = true
 		}
 	}
+	return nil
+}
+
+func (s *Server) runWorkerPools(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -32,25 +41,50 @@ func (s *Server) runWorkerPools(ctx context.Context, pools []config.WorkerPool) 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for _, pool := range pools {
-				tick, cancel := context.WithTimeout(ctx, 10*time.Second)
-				started, err := s.wakePoolWorker(tick, pool)
-				cancel()
-				if err != nil {
-					log.Printf("Worker pool %s/%s: %v", pool.Deployment, pool.Services[0], err)
-				}
-				if started {
-					break
-				}
+			s.checkWorkerPools(ctx, s.wakePoolWorker)
+		}
+	}
+}
+
+func (s *Server) checkWorkerPools(ctx context.Context, wake func(context.Context, string, models.WorkerPool) (bool, error)) {
+	deployments, err := s.manager.FindDeployments()
+	if err != nil {
+		log.Printf("Discover worker pools: %v", err)
+		return
+	}
+	for _, d := range deployments {
+		if d.Metadata == nil || len(d.Metadata.WorkerPools) == 0 {
+			continue
+		}
+		if err := validateWorkerPools(d.Metadata.WorkerPools, d.Services); err != nil {
+			log.Printf("Worker pools in %s: %v", d.Name, err)
+			continue
+		}
+		for _, pool := range d.Metadata.WorkerPools {
+			if ctx.Err() != nil {
+				return
+			}
+			tick, cancel := context.WithTimeout(ctx, 10*time.Second)
+			started, err := wake(tick, d.Name, pool)
+			cancel()
+			if err != nil {
+				log.Printf("Worker pool %s/%s: %v", d.Name, pool.Services[0], err)
+			}
+			if started {
+				return
 			}
 		}
 	}
 }
 
-func (s *Server) wakePoolWorker(ctx context.Context, pool config.WorkerPool) (bool, error) {
+func (s *Server) wakePoolWorker(ctx context.Context, deployment string, pool models.WorkerPool) (bool, error) {
 	memory, err := system.GetMemoryStats()
-	if err != nil || memory.Available < pool.MinAvailableBytes {
+	if err != nil {
 		return false, err
 	}
-	return s.manager.WakePoolWorker(ctx, pool.Deployment, pool.Services)
+	reserve := s.config.Capacity.HostMemoryReserve
+	if memory.Available < reserve || memory.Available-reserve < pool.WorkerMemoryBytes {
+		return false, nil
+	}
+	return s.manager.WakePoolWorker(ctx, deployment, pool.Services)
 }

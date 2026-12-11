@@ -18186,11 +18186,18 @@
           "type": {
             "type": "string"
           },
+          "worker_pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/models.WorkerPool"
+            }
+          },
           "workspace": {
             "type": "string"
           }
         },
         "x-property-order": [
+          "worker_pools",
           "name",
           "type",
           "kind",
@@ -18399,6 +18406,27 @@
           "previews",
           "builder",
           "last_revision"
+        ]
+      },
+      "models.WorkerPool": {
+        "type": "object",
+        "properties": {
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "worker_memory_bytes": {
+            "type": "integer"
+          }
+        },
+        "x-property-order": [
+          "services",
+          "worker_memory_bytes"
+        ],
+        "x-columns": [
+          "worker_memory_bytes"
         ]
       },
       "notify.Config": {

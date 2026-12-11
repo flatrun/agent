@@ -52,14 +52,7 @@ type RunsConfig struct {
 	EgressSubnet      string              `yaml:"egress_subnet" json:"egress_subnet"`
 }
 
-type WorkerPool struct {
-	Deployment        string   `yaml:"deployment" json:"deployment"`
-	Services          []string `yaml:"services" json:"services"`
-	MinAvailableBytes uint64   `yaml:"min_available_bytes" json:"min_available_bytes"`
-}
-
 type Config struct {
-	WorkerPools     []WorkerPool         `yaml:"worker_pools,omitempty" json:"worker_pools,omitempty"`
 	Events          EventsConfig         `yaml:"events" json:"events"`
 	DeploymentsPath string               `yaml:"deployments_path"`
 	SystemFilesRoot string               `yaml:"system_files_root"`

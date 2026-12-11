@@ -269,15 +269,14 @@ MIT License. See [LICENSE](LICENSE).
 
 ### On-demand Compose workers
 
-Configure a worker pool in the agent configuration and restart the agent. List the always-running worker first, followed by the services it may wake. Five names allow five workers in total. Declare one replica for each service.
+Configure each deployment’s worker pools in its `service.yml` or with `PUT /api/deployments/:name/metadata`. The running Linux agent reads changes every 15 seconds. Set `worker_pools: []` to disable further starts. List the always-running worker first, followed by the services it may wake. Five names allow five workers in total. Declare one replica for each service.
 
 ```yaml
 worker_pools:
-  - deployment: example
-    services: [worker, worker-2, worker-3, worker-4, worker-5]
-    min_available_bytes: 1073741824
+  - services: [worker, worker-2, worker-3, worker-4, worker-5]
+    worker_memory_bytes: 1073741824
 ```
 
-The first worker publishes a JSON object at `/tmp/worker-demand.json` inside its container. Set `workers` to the total number of jobs running or ready to run and `observed_at` to Unix time in seconds. Replace the file atomically. The agent reads it every 15 seconds and ignores reports more than a minute old. Choose a memory threshold that covers the next worker's peak usage and the headroom the host needs.
+The first worker publishes a JSON object at `/tmp/worker-demand.json` inside its container. Set `workers` to the total number of jobs running or ready to run and `observed_at` to Unix time in seconds. Replace the file atomically. The agent reads it every 15 seconds and ignores reports more than a minute old. Set `worker_memory_bytes` to the expected peak memory for one extra worker. FlatRun starts it only if that memory is available after setting aside the agent’s `capacity.host_memory_reserve`.
 
 Deploy the first worker with its normal restart policy. Give extra services a Compose profile such as `profiles: [burst]` so an ordinary deployment starts only the first worker. Use the same locally available image as the first worker. Configure extras to finish their current job, exit after an idle period and stay stopped after a clean exit. The agent starts at most one extra container per tick. Stopping the first worker suspends wakeups for that pool.

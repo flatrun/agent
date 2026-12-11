@@ -441,9 +441,7 @@ func New(cfg *config.Config, configPath string) *Server {
 	sleepContext, cancelSleep := context.WithCancel(context.Background())
 	s.sleepCancel = cancelSleep
 	go s.runSleepLoop(sleepContext)
-	if len(cfg.WorkerPools) > 0 {
-		go s.runWorkerPools(sleepContext, cfg.WorkerPools)
-	}
+	go s.runWorkerPools(sleepContext)
 
 	if s.autoscaleStore != nil {
 		autoscaleContext, cancelAutoscale := context.WithCancel(context.Background())
@@ -2424,6 +2422,12 @@ func (s *Server) updateDeploymentMetadata(c *gin.Context) {
 		})
 		return
 	}
+	if _, sent := sentFields["worker_pools"]; sent {
+		if err := validateWorkerPools(incoming.WorkerPools, deployment.Services); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
 	if _, sentHealthCheck := sentFields["healthcheck"]; sentHealthCheck {
 		if err := validateHealthCheckConfig(incoming.HealthCheck); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -2566,6 +2570,9 @@ func mergeMetadata(existing, incoming *models.ServiceMetadata, sentFields map[st
 	}
 
 	merged := *existing
+	if _, sent := sentFields["worker_pools"]; sent {
+		merged.WorkerPools = incoming.WorkerPools
+	}
 
 	if _, ok := sentFields["name"]; ok {
 		merged.Name = incoming.Name
