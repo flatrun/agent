@@ -79,6 +79,9 @@ def main():
         status = subprocess.call(command)
         if status:
             return status
+        if any(not (root / p).parent.resolve().is_relative_to(root) for p in outputs):
+            print('FlatRun snapshot skipped: output parent escaped the working directory', file=sys.stderr)
+            return 0
         if not all(os.path.lexists(root / p) for p in outputs):
             print('FlatRun snapshot skipped: declared output missing', file=sys.stderr)
             return 0

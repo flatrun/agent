@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/client"
 	"github.com/google/uuid"
@@ -455,6 +456,23 @@ func TestDockerRunnerConcurrentCacheSharing(t *testing.T) {
 		}
 		if err != nil || exit.Code != 0 || logErr != nil {
 			t.Fatalf("worker %d: exit=%d wait=%v logs=%v: %s", index, exit.Code, err, logErr, output)
+		}
+	}
+}
+
+func TestEgressNetworkRequiresExplicitIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		driver, icc string
+		valid       bool
+	}{
+		{"bridge", "false", true}, {"bridge", "true", false}, {"bridge", "", false}, {"overlay", "false", false},
+	} {
+		n := network.Inspect{Driver: tc.driver}
+		if tc.icc != "" {
+			n.Options = map[string]string{"com.docker.network.bridge.enable_icc": tc.icc}
+		}
+		if (validateEgressNetwork(n) == nil) != tc.valid {
+			t.Errorf("unexpected result for driver %q and ICC %q", tc.driver, tc.icc)
 		}
 	}
 }
