@@ -63,6 +63,38 @@ class AccessTests(unittest.TestCase):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_large_inventory_output_is_bounded_and_explicitly_partial(self):
+        result = {"items": [{"path": f"node_modules/library/{i}.js", "indicators": ["potential_code_requires_loader_context"]} for i in range(10000)], "omissions": [], "boundaries": [], "coverage": {"declared_observation": "complete"}}
+        bounded = inventory.bound_result(result)
+        self.assertLess(len(json.dumps(bounded).encode()), 64000)
+        self.assertLess(len(bounded["items"]), 10000)
+        self.assertEqual(bounded["coverage"]["declared_observation"], "partial")
+        self.assertTrue(bounded["omissions"])
+
+    def test_archive_hazards_are_kept_ahead_of_ordinary_code(self):
+        ordinary = [{"path": f"app/{i}.php", "indicators": ["php_tag"]} for i in range(10000)]
+        hazard = {"path": "uploads/archive.zip", "indicators": ["archive_path_escape"]}
+        result = {"items": inventory.prepare_items(ordinary + [hazard]), "omissions": [], "boundaries": [], "coverage": {"declared_observation": "complete", "manifest_processing": "complete"}}
+        bounded = inventory.bound_result(result, 2048)
+        self.assertIn(hazard, bounded["items"])
+        self.assertEqual(bounded["items"][0]["archive_hazard_count"], 1)
+        self.assertLess(len(json.dumps(bounded).encode()), 2048)
+        self.assertEqual(bounded["coverage"]["manifest_processing"], "partial")
+
+    def test_wrong_metadata_shapes_do_not_discard_valid_findings(self):
+        for runtime, filename in [("javascript", "package.json"), ("javascript", "package-lock.json"), ("php", "vendor/composer/installed.json"), ("php", "composer.lock")]:
+            for value in [None, [], "unsupported"]:
+                with self.subTest(runtime=runtime, filename=filename, value=value), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    metadata = root / filename
+                    metadata.parent.mkdir(parents=True, exist_ok=True)
+                    metadata.write_text(json.dumps(value))
+                    (root / "zz.php").write_text("<?php echo 1;")
+                    items, omissions, _ = inventory.collect(root, runtime)
+                    self.assertTrue(any(item.get("path") == "zz.php" for item in items))
+                    if value != [] or filename != "vendor/composer/installed.json":
+                        self.assertTrue(any(item["path"] == filename for item in omissions))
+
     def test_xml_control_files_archive_hazards_and_partial_results(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

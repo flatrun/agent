@@ -13,8 +13,8 @@ import (
 )
 
 func (s *Server) getAIStatus(c *gin.Context) {
-	resp := gin.H{"enabled": s.aiProvider != nil, "intents": ai.IntentKeys()}
-	if s.aiProvider != nil {
+	resp := gin.H{"enabled": s.currentAIProvider() != nil, "intents": ai.IntentKeys()}
+	if s.currentAIProvider() != nil {
 		resp["model"] = s.config.AI.Model
 		if u, err := url.Parse(s.config.AI.BaseURL); err == nil {
 			resp["base_url_host"] = u.Host
@@ -150,7 +150,12 @@ func (s *Server) runAssist(c *gin.Context, scopeLabel string, sections []ai.Sect
 	}
 
 	messages := ai.BuildAssistMessages(intent, scopeLabel, sections, req.Question, s.config.AI.DocsURL)
-	resp, err := s.aiProvider.Complete(c.Request.Context(), ai.Request{Messages: messages})
+	provider := s.currentAIProvider()
+	if provider == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": ai.ErrDisabled.Error()})
+		return
+	}
+	resp, err := provider.Complete(c.Request.Context(), ai.Request{Messages: messages})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
@@ -176,7 +181,7 @@ func (s *Server) runAssist(c *gin.Context, scopeLabel string, sections []ai.Sect
 }
 
 func (s *Server) aiAssistDeployment(c *gin.Context) {
-	if s.aiProvider == nil {
+	if s.currentAIProvider() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AI assistant is not enabled", "code": "ai_disabled"})
 		return
 	}
@@ -221,7 +226,7 @@ func (s *Server) aiAssistDeployment(c *gin.Context) {
 // see the output may request the analysis. Suggestions are dropped
 // because there is no deployment to validate them against.
 func (s *Server) aiAssistSystem(c *gin.Context) {
-	if s.aiProvider == nil {
+	if s.currentAIProvider() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AI assistant is not enabled", "code": "ai_disabled"})
 		return
 	}

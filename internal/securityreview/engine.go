@@ -22,6 +22,7 @@ import (
 type Engine struct {
 	DeliveryEnabled bool
 	ModelEnabled    bool
+	ModelAvailable  func() bool
 	Store           *Store
 	Runner          Runner
 	Keys            *EvidenceKeyring
@@ -57,7 +58,7 @@ func (e *Engine) Queue(dep, mode, profileRevision, deploymentRevision string) (R
 	if mode == "full" {
 		r.WindowStart = r.WindowEnd.Add(-24 * time.Hour)
 	}
-	if e.ModelEnabled {
+	if e.wantsModel() {
 		r.ModelStatus = "pending"
 	}
 	if e.DeliveryEnabled {
@@ -152,7 +153,7 @@ func (e *Engine) process(ctx context.Context, r Report) error {
 				metadata := map[string]any{}
 				for _, source := range collector.MetadataSources {
 					if source == "access_policy" {
-						metadata[source] = map[string]any{"policy": p.AccessPolicy, "profile_revision": r.ProfileRevision}
+						metadata[source] = policyInput{Policy: p.AccessPolicy, ProfileRevision: r.ProfileRevision}
 						continue
 					}
 					if source != "inventory" {
@@ -186,7 +187,9 @@ func (e *Engine) process(ctx context.Context, r Report) error {
 					if source == "" {
 						unsupported = "Approved root has no supported retained bind snapshot"
 					} else {
-						snapshot, err = SnapshotFiles(e.Runner.ScratchRoot, source, collector.SnapshotPaths, p.Budget)
+						snapshotCtx, cancelSnapshot := context.WithTimeout(ctx, time.Duration(p.Budget.TimeoutSeconds)*time.Second)
+						snapshot, err = SnapshotFiles(snapshotCtx, e.Runner.ScratchRoot, source, collector.SnapshotPaths, p.Budget)
+						cancelSnapshot()
 						if err != nil {
 							unsupported = "Approved snapshot is unavailable"
 						} else {
@@ -223,7 +226,9 @@ func (e *Engine) process(ctx context.Context, r Report) error {
 			}
 			result, runErr := e.Runner.Run(ctx, collector, p.Budget, inputs)
 			inputs.cleanup()
-			result.Coverage.ManifestProcessing = manifestProcessing
+			if result.Coverage.ManifestProcessing == "complete" {
+				result.Coverage.ManifestProcessing = manifestProcessing
+			}
 			if runErr != nil || result.ProcessStatus != "completed" {
 				result.Coverage.ManifestProcessing = "unknown"
 			}
@@ -237,9 +242,12 @@ func (e *Engine) process(ctx context.Context, r Report) error {
 			if runErr != nil {
 				status = "unsupported"
 				reason = runErr.Error()
+			} else if result.ProcessStatus != "completed" {
+				status = "unsupported"
+				reason = "Collector failed; collection coverage is incomplete"
 			}
 			r.Coverage = append(r.Coverage, Coverage{review.Concern, target.Service, "", status, reason})
-			body, err := json.Marshal(result)
+			body, err := json.Marshal(Sanitize(result))
 			if err != nil {
 				return err
 			}
@@ -265,11 +273,11 @@ func (e *Engine) process(ctx context.Context, r Report) error {
 					if classification == "" {
 						classification = "suspicious_condition"
 					}
-					findings = append(findings, Finding{ID: securityprofile.Digest([]string{d.Name, review.Concern, id, collector.ID, signal.ID, observationRevision(result.Items)}), RunID: r.ID, Status: "open", Concern: review.Concern, Classification: classification, Signal: signal.ID, EvidenceID: securityprofile.Digest(envelope), FirstSeen: now, LastSeen: now, Occurrences: 1})
+					findings = append(findings, Finding{ID: securityprofile.Digest([]string{d.Name, review.Concern, id, collector.ID, signal.ID, signalObservationRevision(signal, result.Items)}), RunID: r.ID, Status: "open", Concern: review.Concern, Classification: classification, Signal: signal.ID, EvidenceID: securityprofile.Digest(envelope), FirstSeen: now, LastSeen: now, Occurrences: 1})
 				}
 			}
 			var completedManifests []Manifest
-			if pendingManifest != nil && runErr == nil && result.ProcessStatus == "completed" {
+			if pendingManifest != nil && runErr == nil && result.ProcessStatus == "completed" && result.Coverage.ManifestProcessing == "complete" {
 				completedManifests = append(completedManifests, *pendingManifest)
 			}
 			if err = e.Store.CommitPage(envelope, r, findings, completedManifests...); err != nil {
@@ -297,22 +305,27 @@ func (e *Engine) fail(r Report, reason string) error {
 	return e.Store.SaveReport(r)
 }
 
-func (e *Engine) Poll(ctx context.Context) error {
-	rows, err := e.Store.db.Query("SELECT body FROM reports WHERE json_extract(body,'$.status')='queued' ORDER BY CASE WHEN created<strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour') THEN -1 WHEN json_extract(body,'$.mode')='incremental' THEN 0 WHEN json_extract(body,'$.mode')='retrospective' THEN 1 ELSE 2 END,created LIMIT 1000")
+func (e *Engine) pendingReports() ([]Report, error) {
+	rows, err := e.Store.db.Query(`WITH pending AS (
+		SELECT deployment,body,created,CASE WHEN created<strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour') THEN -1 WHEN json_extract(body,'$.mode')='incremental' THEN 0 WHEN json_extract(body,'$.mode')='retrospective' THEN 1 ELSE 2 END AS priority
+		FROM reports WHERE json_extract(body,'$.status')='queued'
+	), ranked AS (
+		SELECT body,created,priority,ROW_NUMBER() OVER (PARTITION BY deployment ORDER BY priority,created) AS position FROM pending
+	) SELECT body FROM ranked WHERE position=1 ORDER BY priority,created LIMIT 1000`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var queued []Report
 	for rows.Next() {
 		var body []byte
 		if err = rows.Scan(&body); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		var r Report
 		if err = json.Unmarshal(body, &r); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		if r.Status == "queued" {
 			queued = append(queued, r)
@@ -320,6 +333,14 @@ func (e *Engine) Poll(ctx context.Context) error {
 	}
 	err = rows.Err()
 	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	return queued, nil
+}
+
+func (e *Engine) Poll(ctx context.Context) error {
+	queued, err := e.pendingReports()
 	if err != nil {
 		return err
 	}
@@ -373,16 +394,28 @@ func (e *Engine) Schedule(now time.Time) error {
 	}
 	for _, entry := range entries {
 		state := entry.state
-		if state.Profile == nil || state.Approval == nil || state.Approval.ProfileRevision != state.Revision {
+		if state.Profile == nil || state.Approval == nil {
+			continue
+		}
+		if state.Approval.ProfileRevision != state.Revision {
+			if err = e.scheduleGap(entry.dep, state, now, "Profile approval is outdated; scheduled collection is suspended"); err != nil {
+				return err
+			}
 			continue
 		}
 		if e.Deployment != nil {
 			deployment, discoveryErr := e.Deployment(entry.dep)
 			if discoveryErr != nil {
+				if err = e.scheduleGap(entry.dep, state, now, "Deployment discovery is unavailable; scheduled collection is suspended"); err != nil {
+					return err
+				}
 				continue
 			}
 			scope, discoveryErr := Discover(deployment)
 			if discoveryErr != nil || scope.Revision != state.Approval.DeploymentRevision {
+				if err = e.scheduleGap(entry.dep, state, now, "Deployment approval is outdated or discovery is incomplete; scheduled collection is suspended"); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -437,7 +470,7 @@ func (e *Engine) Schedule(now time.Time) error {
 					r.Limitations = append(r.Limitations, "Missed schedule windows coalesced; historical completeness remains unknown")
 				}
 				r.ProposalID = state.Approval.ProposalID
-				if e.ModelEnabled {
+				if e.wantsModel() {
 					r.ModelStatus = "pending"
 				}
 				if e.DeliveryEnabled {
@@ -474,6 +507,28 @@ func (e *Engine) Schedule(now time.Time) error {
 		}
 	}
 	return nil
+}
+
+func (e *Engine) scheduleGap(dep string, state State, now time.Time, reason string) error {
+	now = now.UTC()
+	id := securityprofile.Digest([]string{dep, state.Approval.ProposalID, state.Revision, reason, now.UTC().Truncate(time.Hour).Format(time.RFC3339)})
+	if _, err := e.Store.Report(dep, id); err == nil {
+		return nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	r := Report{APIVersion: "flatrun.security-report/v1", ID: id, Deployment: dep, ProfileRevision: state.Revision, DeploymentRevision: state.Approval.DeploymentRevision, ProposalID: state.Approval.ProposalID, Mode: "incremental", Status: "skipped", ModelStatus: "unavailable", RequestedAt: now, CompletedAt: &now, WindowStart: now.Add(-time.Hour), WindowEnd: now, DeliveryStatus: "not_configured", Coverage: []Coverage{{Concern: "monitoring", Status: "unknown", Reason: reason}}, Findings: []Finding{}, Limitations: []string{reason, "No collection ran; application coverage remains unknown"}}
+	if e.DeliveryEnabled {
+		r.DeliveryStatus = "pending"
+	}
+	return e.Store.SaveReport(r)
+}
+
+func (e *Engine) wantsModel() bool {
+	if e.ModelAvailable != nil {
+		return e.ModelAvailable()
+	}
+	return e.ModelEnabled
 }
 
 func (e *Engine) Prepare() error {
@@ -525,6 +580,27 @@ func (e *Engine) Prepare() error {
 		}
 	}
 	return nil
+}
+
+func signalObservationRevision(signal securityprofile.Signal, items []json.RawMessage) string {
+	if signal.Pointer != "/items/0/archive_hazard_count" {
+		return observationRevision(items)
+	}
+	var hazards []json.RawMessage
+	for _, item := range items {
+		var observation struct {
+			Indicators []string `json:"indicators"`
+		}
+		if json.Unmarshal(item, &observation) != nil {
+			continue
+		}
+		if slices.ContainsFunc(observation.Indicators, func(indicator string) bool {
+			return strings.HasPrefix(indicator, "archive_") || indicator == "document_macro"
+		}) {
+			hazards = append(hazards, item)
+		}
+	}
+	return observationRevision(hazards)
 }
 
 func observationRevision(items []json.RawMessage) string {

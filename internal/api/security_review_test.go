@@ -202,6 +202,17 @@ func TestSecurityProfileHTTPApprovalAndKeyIntersection(t *testing.T) {
 	if approved.Code != http.StatusOK {
 		t.Fatalf("approval %d: %s", approved.Code, approved.Body.String())
 	}
+	s.securityReviewEngine = securityreview.NewEngine(s.securityReviewStore, securityreview.Runner{ScratchRoot: t.TempDir()}, nil, nil)
+	for i := 0; i <= 100; i++ {
+		out := request("POST", "/api/deployments/shop/security-reviews", map[string]string{"mode": "full", "profile_revision": proposal.Proposal.ProfileRevision, "deployment_revision": proposal.Proposal.DeploymentRevision}, key)
+		want := http.StatusAccepted
+		if i == 100 {
+			want = http.StatusTooManyRequests
+		}
+		if out.Code != want {
+			t.Fatalf("queue request %d: %d want %d: %s", i, out.Code, want, out.Body.String())
+		}
+	}
 	profile.Schedule.Full = "0 3 * * *"
 	draft := request("PUT", "/api/deployments/shop/security-profile", securityProfileRequest{BaseRevision: proposal.Proposal.ProfileRevision, Profile: profile}, key)
 	if draft.Code != http.StatusOK {

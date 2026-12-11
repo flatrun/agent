@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/flatrun/agent/internal/ai"
 	"github.com/flatrun/agent/internal/auth"
 	"github.com/flatrun/agent/internal/securityreview"
 	"github.com/flatrun/agent/pkg/config"
@@ -77,6 +78,10 @@ func (s *Server) securityDiscovery(c *gin.Context) (*models.Deployment, security
 	return d, discovery, true
 }
 func securityError(c *gin.Context, err error) {
+	if errors.Is(err, securityreview.ErrBacklog) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+		return
+	}
 	status := http.StatusUnprocessableEntity
 	if errors.Is(err, securityreview.ErrConflict) {
 		status = http.StatusConflict
@@ -138,7 +143,7 @@ func (s *Server) getSecurityProfile(c *gin.Context) {
 		return
 	}
 	warnings := append([]string{"Application authorization coverage is unknown until approved historical audit evidence is connected", "Schedule intervals are targets pending capacity measurement"}, config.PreviewManagement(s.config).Warnings...)
-	c.JSON(http.StatusOK, gin.H{"ready_proposals": ready, "assistant_available": s.aiProvider != nil, "state": state, "suggested_profile": securityreview.DiscoveredDraft("unknown", discovery), "discovery": discovery, "baseline_version": securityprofile.BaselineVersion, "warnings": warnings})
+	c.JSON(http.StatusOK, gin.H{"ready_proposals": ready, "assistant_available": s.currentAIProvider() != nil, "state": state, "suggested_profile": securityreview.DiscoveredDraft("unknown", discovery), "discovery": discovery, "baseline_version": securityprofile.BaselineVersion, "warnings": warnings})
 }
 
 type securityProfileRequest struct {
@@ -317,7 +322,7 @@ func (s *Server) generateSecurityProfile(c *gin.Context) {
 	if store == nil {
 		return
 	}
-	if s.aiProvider == nil {
+	if s.currentAIProvider() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Profile assistance requires a configured model"})
 		return
 	}
@@ -377,12 +382,17 @@ func (s *Server) generateSecurityProfile(c *gin.Context) {
 		securityError(c, err)
 		return
 	}
-	provider := s.aiProvider
 	go func() {
 		defer func() { <-slots }()
 		ctx, done := context.WithTimeout(parent, 120*time.Second)
 		defer done()
-		profile, generationErr := securityreview.GenerateProfile(ctx, provider, bundle, draft)
+		provider, modelCtx, release := s.beginReviewModel(ctx)
+		defer release()
+		if provider == nil {
+			_ = store.FinishProposal(d.Name, proposal.ID, draft, ai.ErrDisabled)
+			return
+		}
+		profile, generationErr := securityreview.GenerateProfile(modelCtx, provider, bundle, draft)
 		_ = store.FinishProposal(d.Name, proposal.ID, profile, generationErr)
 	}()
 	c.JSON(http.StatusAccepted, gin.H{"proposal_id": proposal.ID, "proposal": proposal})
@@ -534,7 +544,7 @@ func (s *Server) reviewEngine(store *securityreview.Store) (*securityreview.Engi
 		return nil, err
 	}
 	engine := securityreview.NewEngine(store, securityreview.Runner{Images: s.config.SecurityReviews.ApprovedImages, ScratchRoot: filepath.Join(s.config.SecurityReviews.StatePath, "snapshots"), DockerHost: s.config.DockerSocket}, keys, s.manager.GetDeployment)
-	engine.ModelEnabled = s.aiProvider != nil
+	engine.ModelAvailable = func() bool { return s.currentAIProvider() != nil }
 	engine.DeliveryEnabled = s.config.SecurityReviews.Delivery.URL != ""
 	if err = engine.Prepare(); err != nil {
 		return nil, err
@@ -580,8 +590,7 @@ func (s *Server) reviewEngine(store *securityreview.Store) (*securityreview.Engi
 			}
 		}()
 	}
-	if s.aiProvider != nil {
-		provider := s.aiProvider
+	{
 		go func() {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
@@ -596,7 +605,13 @@ func (s *Server) reviewEngine(store *securityreview.Store) (*securityreview.Engi
 					}
 					for _, report := range pending {
 						modelCtx, done := context.WithTimeout(ctx, 120*time.Second)
-						err = store.Assess(modelCtx, provider, report)
+						provider, requestCtx, release := s.beginReviewModel(modelCtx)
+						if provider == nil {
+							err = ai.ErrDisabled
+						} else {
+							err = store.Assess(requestCtx, provider, report)
+						}
+						release()
 						done()
 						if err != nil {
 							_ = store.ModelUnavailable(report.Deployment, report.ID)

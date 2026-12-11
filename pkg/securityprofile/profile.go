@@ -141,7 +141,7 @@ func (p Profile) Validate() error {
 	if b.MaxFileBytes < 1 || b.MaxFileBytes > 64<<20 {
 		return fmt.Errorf("file budget is missing or exceeds platform limits")
 	}
-	if b.TimeoutSeconds < 1 || b.TimeoutSeconds > 30 || b.MaxOutputBytes < 1 || b.MaxOutputBytes > 65536 || b.MaxFiles < 1 || b.MaxFiles > 10000 || b.MaxSnapshotBytes < 1 || b.MaxSnapshotBytes > 64<<20 || b.ModelInputBytes < 1 || b.ModelInputBytes > 128<<10 || b.ModelOutputBytes < 1 || b.ModelOutputBytes > 32<<10 {
+	if b.TimeoutSeconds < 1 || b.TimeoutSeconds > 30 || b.MaxOutputBytes < 2048 || b.MaxOutputBytes > 65536 || b.MaxFiles < 1 || b.MaxFiles > 10000 || b.MaxSnapshotBytes < 1 || b.MaxSnapshotBytes > 64<<20 || b.ModelInputBytes < 1 || b.ModelInputBytes > 128<<10 || b.ModelOutputBytes < 1 || b.ModelOutputBytes > 32<<10 {
 		return fmt.Errorf("budget exceeds platform limits or is missing")
 	}
 	for _, spec := range []string{p.Schedule.Incremental, p.Schedule.Retrospective, p.Schedule.Full} {

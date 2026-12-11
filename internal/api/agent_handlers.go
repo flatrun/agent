@@ -154,7 +154,7 @@ func (s *Server) runAgent(c *gin.Context) {
 // does not cover fails inside the tool. A no-grant agent is read-only. The run is
 // saved as a session, which is what the agent's run history reads.
 func (s *Server) runAgentHeadless(ctx context.Context, agentName string) (string, error) {
-	if s.aiProvider == nil {
+	if s.currentAIProvider() == nil {
 		return "", fmt.Errorf("AI assistant is not enabled")
 	}
 	agent, err := s.aiAgents.Get(agentName)

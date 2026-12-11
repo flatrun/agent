@@ -3,6 +3,7 @@ package securityreview
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -51,6 +52,62 @@ func TestScheduleRecoversWindowsWithoutDuplicateRuns(t *testing.T) {
 	again, err := s.Reports("shop", 100, 0)
 	if err != nil || len(again) != len(reports) {
 		t.Fatal("schedule replay duplicated work", err)
+	}
+}
+
+func TestOutdatedApprovalProducesOneDeliverableGapPerHour(t *testing.T) {
+	s := testStore(t)
+	profile := securityprofile.Draft("unknown")
+	proposal, err := s.Propose("shop", "", "deployment", "operator", profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.Approve("shop", proposal.ID, "", "deployment", proposal.ProfileRevision, "user:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.Schedule.Full = "0 3 * * *"
+	if _, err = s.Draft("shop", state.Revision, profile); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(s, Runner{}, nil, nil)
+	engine.DeliveryEnabled = true
+	now := state.Approval.ApprovedAt
+	for i := 0; i < 2; i++ {
+		if err = engine.Schedule(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reports, err := s.Reports("shop", 100, 0)
+	if err != nil || len(reports) != 1 {
+		t.Fatalf("gap duplicated or missing: %v %v", reports, err)
+	}
+	if reports[0].Status != "skipped" || reports[0].DeliveryStatus != "pending" || reports[0].Coverage[0].Status != "unknown" {
+		t.Fatalf("gap implies collection: %+v", reports[0])
+	}
+}
+
+func TestPollingSelectsOneRunPerDeploymentBeforeLimiting(t *testing.T) {
+	s := testStore(t)
+	for deployment := 0; deployment < 12; deployment++ {
+		for i := 0; i < 100; i++ {
+			r := Report{ID: fmt.Sprint(i), Deployment: fmt.Sprintf("project-%d", deployment), Status: "queued", Mode: "incremental", RequestedAt: time.Now().UTC()}
+			if err := s.SaveReport(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	engine := NewEngine(s, Runner{}, nil, nil)
+	runs, err := engine.pendingReports()
+	if err != nil || len(runs) != 12 {
+		t.Fatalf("deployment lost behind another backlog: %d %v", len(runs), err)
+	}
+	seen := map[string]bool{}
+	for _, run := range runs {
+		if seen[run.Deployment] {
+			t.Fatal("duplicate deployment selected")
+		}
+		seen[run.Deployment] = true
 	}
 }
 

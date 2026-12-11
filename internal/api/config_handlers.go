@@ -156,13 +156,13 @@ func (s *Server) runtimeAppliers() map[string]func(*Server) error {
 	rebuildAIProvider := func(srv *Server) error {
 		provider, err := ai.New(&srv.config.AI)
 		if err == ai.ErrDisabled {
-			srv.aiProvider = nil
+			srv.setReviewAIProvider(nil)
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		srv.aiProvider = provider
+		srv.setReviewAIProvider(provider)
 		return nil
 	}
 	return map[string]func(*Server) error{

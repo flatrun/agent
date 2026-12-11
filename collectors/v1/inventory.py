@@ -12,13 +12,14 @@ from pathlib import Path, PurePosixPath
 
 def collect(root, runtime, preferred=None):
     preferred = preferred or set()
+    preferred_dirs = {str(parent) for path in preferred for parent in PurePosixPath(path).parents}
     items, omissions, boundaries = [], [], []
     suffixes = {".php", ".phtml", ".phar", ".php3", ".php4", ".php5", ".php7", ".php8", ".cgi", ".pl", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go"}
     content_suffixes = suffixes | {".html", ".htm", ".svg"}
     count = 0
     for directory, dirs, files in os.walk(root, followlinks=False, onerror=lambda e: omissions.append({"path": ".", "reason": "directory unreadable"})):
         prefix = Path(directory).relative_to(root)
-        dirs.sort(key=lambda name: (not any(path.startswith(str(prefix / name).removeprefix("./") + "/") for path in preferred), name))
+        dirs.sort(key=lambda name: (str(prefix / name).removeprefix("./") not in preferred_dirs, name))
         files.sort(key=lambda name: (str(prefix / name).removeprefix("./") not in preferred, name))
         for name in list(dirs):
             candidate = Path(directory) / name
@@ -57,6 +58,7 @@ def collect(root, runtime, preferred=None):
                     items.append({"path": relative, "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "indicators": indicators})
                 if zipfile.is_zipfile(file):
                     omissions.append({"path": relative, "reason": "archive contents not inspected; metadata only"})
+                    archive_risks = set()
                     with zipfile.ZipFile(file) as archive:
                         expanded = 0
                         for index, member in enumerate(archive.infolist()):
@@ -79,7 +81,9 @@ def collect(root, runtime, preferred=None):
                             if member.filename.lower().endswith("vbaproject.bin"):
                                 risks.append("document_macro")
                             if risks:
-                                items.append({"path": relative, "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "indicators": risks})
+                                archive_risks.update(risks)
+                    if archive_risks:
+                        items.append({"path": relative, "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "indicators": sorted(archive_risks)})
                 elif file.suffix.lower() in (".zip", ".tar", ".gz", ".7z", ".rar", ".pdf", ".doc", ".xls"):
                     omissions.append({"path": relative, "reason": "unsupported or malformed attachment format"})
                 if runtime == "php" and relative.endswith("vendor/composer/installed.json"):
@@ -127,6 +131,39 @@ def collect(root, runtime, preferred=None):
     return items, omissions, boundaries
 
 
+def bound_result(result, budget=65536):
+    limit = min(59000, max(512, budget - 1024))
+    for field in ("omissions", "boundaries"):
+        if len(result[field]) > 64:
+            result[field] = result[field][:64] + [{"path": ".", "reason": "additional details exceed output budget"}]
+    if len(json.dumps({**result, "items": []}).encode()) > min(20000, limit // 2):
+        result["omissions"] = [{"path": ".", "reason": "omission details exceed output budget"}]
+        result["boundaries"] = []
+        result["coverage"]["declared_observation"] = "partial"
+    size = len(json.dumps({**result, "items": []}).encode())
+    kept = []
+    for item in result["items"]:
+        item_size = len(json.dumps(item).encode()) + (2 if kept else 0)
+        if size + item_size > limit:
+            result["omissions"].append({"path": ".", "reason": "collector items exceed output budget"})
+            result["coverage"]["declared_observation"] = "partial"
+            result["coverage"]["manifest_processing"] = "partial"
+            break
+        kept.append(item)
+        size += item_size
+    result["items"] = kept
+    return result
+
+
+def archive_hazard(item):
+    return any(indicator.startswith("archive_") or indicator == "document_macro" for indicator in item.get("indicators", []))
+
+
+def prepare_items(items):
+    summary = {"indicator_count": sum(bool(item.get("indicators")) for item in items), "archive_hazard_count": sum(archive_hazard(item) for item in items)}
+    return [summary] + sorted(items, key=lambda item: not archive_hazard(item))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", choices=("php", "javascript", "python", "go", "unknown"), required=True)
@@ -146,25 +183,14 @@ def main():
         pass
     preferred = {change["path"] for change in changes if change.get("kind") in ("added", "changed")}
     items, omissions, boundaries = collect(root, args.runtime, preferred)
-    indicator_count = sum(bool(item.get("indicators")) for item in items)
     items.append({"manifest_changes": changes})
     result = {
-        "api_version": "flatrun.collector-result/v1", "process_status": "completed", "items": [{"indicator_count": indicator_count}] + items,
+        "api_version": "flatrun.collector-result/v1", "process_status": "completed", "items": prepare_items(items),
         "omissions": omissions, "boundaries": boundaries,
         "limitations": ["Source and attachment indicators require approved policy and runtime context", "Installed metadata must be bound to actual runtime roots", "Historical authorization, effective writer permissions and loader reachability are unknown", "Delivery headers and upload behavior have not been demonstrated"],
-        "coverage": {"declared_observation": "partial" if omissions or boundaries else "complete", "manifest_processing": manifest_status, "window_coverage": "unknown"},
+        "coverage": {"declared_observation": "partial" if omissions or boundaries else "complete", "manifest_processing": "partial" if omissions or boundaries else manifest_status, "window_coverage": "unknown"},
     }
-    while len(json.dumps(result).encode()) > 60000 and len(result["items"]) > 1:
-        result["items"].pop()
-        result["coverage"]["declared_observation"] = "partial"
-    if len(result["omissions"]) > 64:
-        result["omissions"] = result["omissions"][:64] + [{"path": ".", "reason": "additional omissions exceed output budget"}]
-    if len(result["boundaries"]) > 64:
-        result["boundaries"] = result["boundaries"][:64] + [{"path": ".", "reason": "additional boundaries exceed output budget"}]
-    if len(json.dumps(result).encode()) > 64000:
-        result["omissions"] = [{"path": ".", "reason": "omission details exceed output budget"}]
-        result["boundaries"] = []
-        result["coverage"]["declared_observation"] = "partial"
+    result = bound_result(result, int(os.environ.get("FLATRUN_COLLECTOR_MAX_OUTPUT_BYTES", "65536")))
     print(json.dumps(result))
 
 

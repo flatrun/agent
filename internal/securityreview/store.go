@@ -18,6 +18,7 @@ import (
 
 var ErrConflict = errors.New("security revision changed")
 var ErrNotFound = errors.New("security record not found")
+var ErrBacklog = errors.New("deployment security review backlog is full")
 
 type Store struct {
 	root string
@@ -192,6 +193,7 @@ func writeState(tx *sql.Tx, dep string, state State) error {
 	return err
 }
 func (s *Store) Draft(dep, base string, p securityprofile.Profile) (State, error) {
+	started := time.Now().UTC()
 	if err := p.Validate(); err != nil {
 		return State{}, err
 	}
@@ -200,6 +202,9 @@ func (s *Store) Draft(dep, base string, p securityprofile.Profile) (State, error
 		return State{}, err
 	}
 	defer tx.Rollback()
+	if err = reportGeneration(tx, Report{Deployment: dep, RequestedAt: started}); err != nil {
+		return State{}, err
+	}
 	state, err := loadState(tx, dep)
 	if err != nil {
 		return State{}, err
@@ -283,8 +288,12 @@ func (s *Store) FinishProposal(dep, id string, profile securityprofile.Profile, 
 	return err
 }
 func (s *Store) Proposal(dep, id string) (Proposal, error) {
+	return loadProposal(s.db, dep, id)
+}
+
+func loadProposal(q interface{ QueryRow(string, ...any) *sql.Row }, dep, id string) (Proposal, error) {
 	var data []byte
-	err := s.db.QueryRow("SELECT body FROM proposals WHERE deployment=? AND id=?", dep, id).Scan(&data)
+	err := q.QueryRow("SELECT body FROM proposals WHERE deployment=? AND id=?", dep, id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Proposal{}, ErrNotFound
 	}
@@ -296,18 +305,21 @@ func (s *Store) Proposal(dep, id string) (Proposal, error) {
 	return p, err
 }
 func (s *Store) Approve(dep, id, base, deploymentRevision, profileRevision, actor string) (State, error) {
-	p, err := s.Proposal(dep, id)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return State{}, err
+	}
+	defer tx.Rollback()
+	p, err := loadProposal(tx, dep, id)
 	if err != nil {
 		return State{}, err
 	}
 	if p.Status != "ready" || p.BaseRevision != base || p.DeploymentRevision != deploymentRevision || p.ProfileRevision != profileRevision || securityprofile.Digest(p.Profile) != profileRevision {
 		return State{}, ErrConflict
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
+	if err = reportGeneration(tx, Report{Deployment: dep, RequestedAt: p.CreatedAt}); err != nil {
 		return State{}, err
 	}
-	defer tx.Rollback()
 	state, err := loadState(tx, dep)
 	if err != nil {
 		return State{}, err
@@ -324,8 +336,12 @@ func (s *Store) Approve(dep, id, base, deploymentRevision, profileRevision, acto
 	if err != nil {
 		return State{}, err
 	}
-	if _, err = tx.Exec("UPDATE proposals SET body=? WHERE deployment=? AND id=?", data, dep, id); err != nil {
+	updated, err := tx.Exec("UPDATE proposals SET body=? WHERE deployment=? AND id=?", data, dep, id)
+	if err != nil {
 		return State{}, err
+	}
+	if count, err := updated.RowsAffected(); err != nil || count != 1 {
+		return State{}, ErrConflict
 	}
 	return state, tx.Commit()
 }
@@ -337,6 +353,15 @@ func (s *Store) SaveReport(r Report) error {
 	defer tx.Rollback()
 	if err = reportGeneration(tx, r); err != nil {
 		return err
+	}
+	if r.Status == "queued" {
+		var count int
+		if err = tx.QueryRow("SELECT COUNT(*) FROM reports WHERE deployment=? AND id<>? AND json_extract(body,'$.status')='queued'", r.Deployment, r.ID).Scan(&count); err != nil {
+			return err
+		}
+		if count >= 100 {
+			return ErrBacklog
+		}
 	}
 	var holds int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM holds WHERE deployment=? AND run=?", r.Deployment, r.ID).Scan(&holds); err != nil {
@@ -461,13 +486,18 @@ func (s *Store) Retain(now time.Time) error {
 			return err
 		}
 		var unresolved int
-		if err = tx.QueryRow("SELECT COUNT(*) FROM findings WHERE deployment=? AND json_extract(body,'$.run_id')=? AND COALESCE(json_extract(body,'$.status'),'open') NOT IN ('closed','retired')", k.dep, k.id).Scan(&unresolved); err != nil {
+		if err = tx.QueryRow(`SELECT COUNT(*) FROM findings f JOIN reports r ON f.deployment=r.deployment
+			WHERE r.deployment=? AND r.id=? AND COALESCE(json_extract(f.body,'$.status'),'open') NOT IN ('closed','retired')
+			AND (json_extract(f.body,'$.run_id')=r.id OR EXISTS (SELECT 1 FROM json_each(r.body,'$.findings') item WHERE json_extract(item.value,'$.id')=f.id))`, k.dep, k.id).Scan(&unresolved); err != nil {
 			return err
 		}
 		if holds > 0 || unresolved > 0 {
 			continue
 		}
 		if _, err = tx.Exec("DELETE FROM evidence WHERE deployment=? AND run=?", k.dep, k.id); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("DELETE FROM cursors WHERE deployment=? AND substr(source,1,length(?)+1)=?||':'", k.dep, k.id, k.id); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("DELETE FROM reports WHERE deployment=? AND id=?", k.dep, k.id); err != nil {
@@ -532,14 +562,18 @@ func (s *Store) CloseFinding(dep, id, reason, actor string) error {
 }
 
 func (s *Store) Hold(dep, run string, hold bool) error {
-	if _, err := s.Report(dep, run); err != nil {
-		return err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var present int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM reports WHERE deployment=? AND id=?", dep, run).Scan(&present); err != nil {
+		return err
+	}
+	if present != 1 {
+		return ErrNotFound
+	}
 	if hold {
 		_, err = tx.Exec("INSERT OR IGNORE INTO holds VALUES (?,?)", dep, run)
 	} else {

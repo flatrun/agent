@@ -3,6 +3,7 @@
 package securityreview
 
 import (
+	"context"
 	"fmt"
 	"github.com/flatrun/agent/pkg/securityprofile"
 )
@@ -15,6 +16,6 @@ type Snapshot struct {
 	Bytes      int64
 }
 
-func SnapshotFiles(scratch, root string, paths []string, budget securityprofile.Budget) (Snapshot, error) {
+func SnapshotFiles(ctx context.Context, scratch, root string, paths []string, budget securityprofile.Budget) (Snapshot, error) {
 	return Snapshot{}, fmt.Errorf("collector snapshots require Linux")
 }

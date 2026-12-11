@@ -142,7 +142,11 @@ func (k *EvidenceKeyring) Verify(e Envelope, expected Envelope) error {
 
 func SignalMatch(s securityprofile.Signal, data []byte) (bool, bool) {
 	if s.Kind == "stdout_nonempty" {
-		return len(strings.TrimSpace(string(data))) > 0, true
+		var result CollectorResult
+		if json.Unmarshal(data, &result) != nil || result.ProcessStatus != "completed" || result.Items == nil {
+			return false, false
+		}
+		return len(result.Items) > 0, true
 	}
 	var value any
 	if json.Unmarshal(data, &value) != nil {
@@ -227,6 +231,9 @@ func (s *Store) CommitPage(e Envelope, r Report, findings []Finding, manifests .
 		if _, err = tx.Exec("INSERT INTO findings VALUES (?,?,?) ON CONFLICT(deployment,id) DO UPDATE SET body=excluded.body", e.Deployment, finding.ID, body); err != nil {
 			return err
 		}
+		if _, err = tx.Exec("INSERT INTO finding_history VALUES (?,?,?,?)", e.Deployment, finding.ID, body, finding.LastSeen.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
 	}
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -237,6 +244,11 @@ func (s *Store) CommitPage(e Envelope, r Report, findings []Finding, manifests .
 		return err
 	}
 	r.Findings = append(r.Findings, findings...)
+	var holds int
+	if err = tx.QueryRow("SELECT COUNT(*) FROM holds WHERE deployment=? AND run=?", r.Deployment, r.ID).Scan(&holds); err != nil {
+		return err
+	}
+	r.Hold = holds > 0
 	body, err := json.Marshal(r)
 	if err != nil {
 		return err

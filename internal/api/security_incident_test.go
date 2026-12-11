@@ -49,6 +49,52 @@ func TestSecurityIngestPreservesIncidentID(t *testing.T) {
 	}
 }
 
+func TestSuccessfulSuspiciousRequestsAreRecordedWithoutThresholdBlocking(t *testing.T) {
+	manager, err := security.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	manager.SetDetectorThresholds(100, 2, 2, 2, 2, time.Minute)
+	server := &Server{config: &config.Config{Security: config.SecurityConfig{AutoBlockEnabled: true, AutoBlockDuration: time.Hour, InternalAPIToken: "proxy-test-token"}}, securityManager: manager}
+	router := gin.New()
+	router.POST("/api/security/events/ingest", server.ingestSecurityEvent)
+	for i := 0; i < 5; i++ {
+		request := httptest.NewRequest(http.MethodPost, "/api/security/events/ingest", bytes.NewBufferString(`{"source_ip":"203.0.113.30","request_path":"/wp-login.php","request_method":"GET","status_code":200,"user_agent":"Mozilla/5.0","deployment_name":"shop","visitor_attributed":true}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Internal-Token", "proxy-test-token")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		var result struct {
+			AutoBlocked bool                    `json:"auto_blocked"`
+			Event       *security.SecurityEvent `json:"event"`
+		}
+		if err = json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusCreated || result.Event == nil || result.AutoBlocked {
+			t.Fatalf("successful request missing or threshold-blocked: %d %s", response.Code, response.Body.String())
+		}
+	}
+	manager.SetDetectorThresholds(2, 100, 100, 100, 100, time.Minute)
+	for i := 0; i < 3; i++ {
+		request := httptest.NewRequest(http.MethodPost, "/api/security/events/ingest", bytes.NewBufferString(`{"source_ip":"203.0.113.31","request_path":"/wp-login.php","request_method":"GET","status_code":200,"user_agent":"Mozilla/5.0","deployment_name":"shop","visitor_attributed":true}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Internal-Token", "proxy-test-token")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		var result struct {
+			AutoBlocked bool `json:"auto_blocked"`
+		}
+		if err = json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusCreated || result.AutoBlocked != (i == 2) {
+			t.Fatalf("rate detection lost successful requests: %d %s", response.Code, response.Body.String())
+		}
+	}
+}
+
 func TestSecurityIPMutationsRejectShellPayloads(t *testing.T) {
 	manager, err := security.NewManager(t.TempDir())
 	if err != nil {

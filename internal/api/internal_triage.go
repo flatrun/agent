@@ -93,7 +93,8 @@ func (s *Server) triageLogIncident(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
 	}
-	if s.aiProvider == nil {
+	provider := s.currentAIProvider()
+	if provider == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "the assistant is not configured"})
 		return
 	}
@@ -122,7 +123,7 @@ func (s *Server) triageLogIncident(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 40*time.Second)
 	defer cancel()
 
-	resp, err := s.aiProvider.Complete(ctx, ai.Request{
+	resp, err := provider.Complete(ctx, ai.Request{
 		Messages: []ai.Message{
 			{Role: "system", Content: triageSystemPrompt},
 			{Role: "user", Content: prompt},

@@ -8,7 +8,7 @@ Each deployment has one platform baseline covering inventory, exposure, identity
 
 Template metadata can include `security_profile`. The agent preserves it through marketplace synchronization, the template cache, template listings and project creation. Template profiles are drafts. An empty collector image requires an administrator to supply an approved immutable image before collection is supported.
 
-The project Security tab supports profile editing, agent proposals, source-template proposals, comparison and approval. A source-template proposal preserves local expectations, exceptions, scope, access policy, schedules and budgets. It does not replace the current approval.
+The project security settings support profile editing, agent proposals, source-template proposals, comparison and approval. In the sidebar layout, open Settings, then Security. A source-template proposal preserves local expectations, exceptions, scope, access policy, schedules and budgets. It does not replace the current approval.
 
 Approvals bind the entire profile digest and deployment revision. Editing commands, images, roots, policy, schedules or budgets invalidates the previous approval. Changes to deployment configuration also require approval again. Container replacement alone does not identify a new approved scope.
 
@@ -28,7 +28,13 @@ The directory must have mode `0700` and cannot have symbolic-link parents. Revie
 
 Collector images must already be available locally and be pinned by SHA-256 digest. The runner does not pull images. Collectors run as UID/GID 65532, with no network, a read-only root, dropped capabilities, no privilege escalation, the built-in seccomp profile, bounded scratch space, one CPU, 256 MiB RAM and 128 PIDs. Python starts with isolated imports. Go receives a locked toolchain and module environment. The working directory contains no application files.
 
+Collector output budgets range from 2048 to 65536 bytes. The standard inventory pack prioritizes archive hazards and records output omissions. Incomplete manifest processing does not advance the stored change baseline. Ordinary source-code indicators remain observations unless an owner adds an applicable signal.
+
 File collection currently supports one explicitly approved retained bind root per target. Use separate targets for separate roots. Named volumes, container-layer snapshots, remote Docker daemons and unavailable metadata exporters remain unsupported. Compose input files outside the deployment directory require separate evidence support. Metadata-only collectors receive no application snapshot. Snapshots skip links, special files, hardlinks and files outside the approved budgets, recording the resulting gaps. Snapshot observations do not reconstruct historical filesystem state.
+
+Snapshot preparation runs in the agent process before the collector starts. Each snapshot has a separate deadline from the collector and checks for cancellation between filesystem operations. A blocked kernel read can outlast that deadline. The default profile allows 10,000 entries, 1 MiB per file and 64 MiB copied per snapshot. These limits apply to individual snapshots. Concurrent jobs and repeated snapshots can still compete with application traffic for disk bandwidth.
+
+Before enabling frequent reviews on a busy host, replay a representative workload on staging with reviews disabled, then with one and two active reviews. Measure application p95 latency and errors, disk read throughput and latency, peak scratch usage, agent memory and incomplete reviews. Agree on an application latency threshold and minimum free disk space before the trial. Reduce the scope or frequency if either threshold is crossed. Kernel-enforced host I/O throttling would require snapshot preparation to run in a separate process with its own resource limits. See [Linux I/O controls](https://docs.kernel.org/admin-guide/cgroup-v2.html#io) and [Docker container limits](https://docs.docker.com/engine/containers/resource_constraints/).
 
 Collector sources are in `collectors/v1`. Build a collector image from an administrator-selected immutable Python base. Go binary collection additionally needs a trusted Go toolchain in that image. Do not install dependencies or run application entrypoints during collection.
 
@@ -70,7 +76,7 @@ The referenced credential's password supplies the delivery bearer token. The tok
 
 ## API and CLI
 
-Deployment operations live under `/api/deployments/:name/security-profile` and `/api/deployments/:name/security-reviews`. The generated CLI exposes the same operations under `projects`. Use its command help to inspect each request body.
+Deployment operations live under `/api/deployments/:name/security-profile` and `/api/deployments/:name/security-reviews`. The generated CLI exposes the same operations under `deployments`. Use its command help to inspect each request body.
 
 Permissions are `security_profiles:read`, `security_profiles:write`, `security_profiles:approve`, `security_reviews:read`, `security_reviews:run` and `security_evidence:read`. Every endpoint also enforces deployment grants. New security permissions and resource grants use the intersection of the user and API key. Evidence access requires both review-read and evidence-read. Approval and incident holds require owner access. Stale approval requests return 409.
 
@@ -85,3 +91,5 @@ New installer configurations bind the dashboard to loopback and preserve existin
 Request capture includes successful requests to suspicious paths. Automatic IP blocking requires an authenticated proxy export, enabled automatic blocking and verified visitor attribution. A shared trusted proxy is not treated as an identified visitor.
 
 Firewall configuration is a separate action. Default-deny rendering does not add public SSH access. Add an explicit trusted-source SSH rule before applying that policy. Established connections remain accepted. FlatRun owns only its own nftables table, including Docker bridge forwarding rules for IPv4 and IPv6. Rollback never flushes the host ruleset. A saved policy that was not enforced is unhealthy. Host networking and nonstandard container interfaces require separate coverage.
+
+Existing enabled firewall policies require explicit review and saving before the agent enforces version 2 rules after an upgrade. The agent leaves the installed host rules untouched until that review. Inbound and outbound rules also cover Docker forwarding; allow required application and database paths explicitly. IPv6 neighbor discovery remains permitted on-link.

@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -32,6 +33,9 @@ func (p *Plugin) EnforceCurrent() (bool, error) {
 	cfg, err := p.store.Load()
 	if err != nil {
 		return false, err
+	}
+	if cfg.Enabled && cfg.PolicyVersion < 2 {
+		return false, fmt.Errorf("saved firewall policy requires explicit review and saving before enforcing version 2 rules")
 	}
 	return p.apply(cfg)
 }

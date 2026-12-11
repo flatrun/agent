@@ -20,8 +20,9 @@ const (
 
 // Config is the host firewall policy, stored globally in .flatrun/firewall.yml.
 type Config struct {
-	Enforcement string `yaml:"-" json:"enforcement,omitempty"`
-	Enabled     bool   `yaml:"enabled" json:"enabled"`
+	PolicyVersion int    `yaml:"policy_version,omitempty" json:"policy_version,omitempty"`
+	Enforcement   string `yaml:"-" json:"enforcement,omitempty"`
+	Enabled       bool   `yaml:"enabled" json:"enabled"`
 	// DefaultInbound / DefaultOutbound are the stance applied to traffic not matched by a
 	// rule: "allow" (default) or "deny".
 	DefaultInbound  string `yaml:"default_inbound,omitempty" json:"default_inbound,omitempty"`
@@ -69,6 +70,7 @@ func (s *Store) Save(cfg *Config) error {
 	if err := Validate(cfg); err != nil {
 		return err
 	}
+	cfg.PolicyVersion = 2
 	if err := os.MkdirAll(filepath.Dir(s.path), 0755); err != nil {
 		return err
 	}
@@ -85,6 +87,9 @@ func validPolicy(p string) bool { return p == "" || p == PolicyAllow || p == Pol
 func Validate(cfg *Config) error {
 	if cfg == nil {
 		return nil
+	}
+	if cfg.PolicyVersion < 0 || cfg.PolicyVersion > 2 {
+		return fmt.Errorf("unsupported firewall policy version")
 	}
 	if !validPolicy(cfg.DefaultInbound) || !validPolicy(cfg.DefaultOutbound) {
 		return fmt.Errorf("firewall default policy must be %q or %q", PolicyAllow, PolicyDeny)

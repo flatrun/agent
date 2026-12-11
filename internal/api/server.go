@@ -150,6 +150,9 @@ type Server struct {
 	uploadRejections      uploadRejections
 	sleepCancel           context.CancelFunc
 	aiProvider            ai.Provider
+	aiProviderMu          sync.RWMutex
+	aiProviderContext     context.Context
+	aiProviderCancel      context.CancelFunc
 	triageBudget          *triageBudget
 	aiSessions            *ai.SessionStore
 	aiAgents              *ai.AgentStore
@@ -478,7 +481,7 @@ func New(cfg *config.Config, configPath string) *Server {
 	s.startTemplateSyncLoop(context.Background(), time.Duration(syncInterval)*time.Second)
 
 	if provider, aiErr := ai.New(&cfg.AI); aiErr == nil {
-		s.aiProvider = provider
+		s.setReviewAIProvider(provider)
 	} else if aiErr != ai.ErrDisabled {
 		log.Printf("Warning: failed to initialize AI provider: %v", aiErr)
 	}

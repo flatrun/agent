@@ -2,9 +2,11 @@ package securityreview
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,6 +145,9 @@ func TestSignalsKeepUnknownDistinct(t *testing.T) {
 		data         string
 		match, known bool
 	}{
+		{securityprofile.Signal{Kind: "stdout_nonempty"}, `{"process_status":"completed","items":[]}`, false, true},
+		{securityprofile.Signal{Kind: "stdout_nonempty"}, `{"process_status":"completed","items":[1]}`, true, true},
+		{securityprofile.Signal{Kind: "stdout_nonempty"}, `{"process_status":"failed","items":[1]}`, false, false},
 		{securityprofile.Signal{Kind: "json_array_nonempty", Pointer: "/items"}, `{"items":[1]}`, true, true},
 		{securityprofile.Signal{Kind: "json_array_nonempty", Pointer: "/items"}, `{}`, false, false},
 		{securityprofile.Signal{Kind: "json_count_gt", Pointer: "/count", Value: float64(3)}, `{"count":"4"}`, false, false},
@@ -181,6 +186,74 @@ func TestRunnerIsolationAndMetadataScope(t *testing.T) {
 	r.Images = nil
 	if _, err = r.Args(c, securityprofile.Draft("php").Budget, Input{Metadata: metadata}, "test"); err == nil {
 		t.Fatal("unapproved image accepted")
+	}
+}
+
+func TestPolicyActionLabelsSurviveMetadataSanitization(t *testing.T) {
+	policy := securityprofile.AccessPolicy{Version: "1", Actions: map[string]securityprofile.ActionRule{
+		"reset_password":  {ResourceType: "account", RequireAuthentication: true},
+		"revoke_session":  {ResourceType: "session", RequireAuthentication: true},
+		"task-management": {ResourceType: "task", RequireAuthentication: true},
+	}}
+	dir, err := WriteMetadata(t.TempDir(), map[string]any{"access_policy": policyInput{Policy: policy, ProfileRevision: "approved"}, "inventory": map[string]any{"password": "your-api-key-here"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct {
+		AccessPolicy policyInput       `json:"access_policy"`
+		Inventory    map[string]string `json:"inventory"`
+	}
+	if err = json.Unmarshal(data, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if len(metadata.AccessPolicy.Policy.Actions) != 3 || !metadata.AccessPolicy.Policy.Actions["reset_password"].RequireAuthentication || !metadata.AccessPolicy.Policy.Actions["task-management"].RequireAuthentication || metadata.Inventory["password"] != "<REDACTED>" {
+		t.Fatalf("policy changed or credential field survived: %s", data)
+	}
+}
+
+func TestApprovalCannotResurrectRetiredState(t *testing.T) {
+	store := testStore(t)
+	for i := 0; i < 50; i++ {
+		dep := fmt.Sprintf("project-%d", i)
+		proposal, err := store.Propose(dep, "", "revision", "operator", securityprofile.Draft("unknown"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var done sync.WaitGroup
+		done.Add(2)
+		go func() {
+			defer done.Done()
+			<-start
+			_, _ = store.Approve(dep, proposal.ID, "", "revision", proposal.ProfileRevision, "user:1")
+		}()
+		go func() {
+			defer done.Done()
+			<-start
+			if err := store.RetireDeployment(dep); err != nil {
+				t.Error(err)
+			}
+		}()
+		close(start)
+		done.Wait()
+		state, err := store.State(dep)
+		if err != nil || state.Profile != nil || state.Approval != nil {
+			t.Fatalf("retired approval resurrected: %+v %v", state, err)
+		}
+	}
+}
+
+func TestArchiveFindingIgnoresUnrelatedCodeRevisions(t *testing.T) {
+	signal := securityprofile.Signal{Pointer: "/items/0/archive_hazard_count"}
+	one := []json.RawMessage{json.RawMessage(`{"path":"uploads/archive.zip","sha256":"archive","indicators":["archive_path_escape"]}`), json.RawMessage(`{"path":"index.php","sha256":"old","indicators":["php_tag"]}`)}
+	two := append([]json.RawMessage{}, one...)
+	two[1] = json.RawMessage(`{"path":"index.php","sha256":"new","indicators":["php_tag"]}`)
+	if signalObservationRevision(signal, one) != signalObservationRevision(signal, two) {
+		t.Fatal("ordinary code changed archive finding identity")
 	}
 }
 
@@ -244,6 +317,18 @@ func TestRetentionKeepsEvidenceForUnresolvedFindings(t *testing.T) {
 	e := Envelope{Deployment: "shop", Run: "run", Source: "files", Count: 1, NextCursor: 1, Total: 1, Final: true, Items: []json.RawMessage{json.RawMessage(`{}`)}}
 	f := Finding{ID: "open", RunID: "run", Status: "open", EvidenceID: securityprofile.Digest(e)}
 	if err := s.CommitPage(e, r, []Finding{f}); err != nil {
+		t.Fatal(err)
+	}
+	later := r
+	later.ID = "later-run"
+	later.RequestedAt = old.Add(time.Hour)
+	if err := s.SaveReport(later); err != nil {
+		t.Fatal(err)
+	}
+	e.Run = later.ID
+	f.RunID = later.ID
+	f.EvidenceID = securityprofile.Digest(e)
+	if err := s.CommitPage(e, later, []Finding{f}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Retain(time.Now()); err != nil {

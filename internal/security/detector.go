@@ -158,7 +158,9 @@ func (d *Detector) trackRequest(ip string, event *IngestEvent) bool {
 	}
 
 	// Track hits per path
-	window.pathHits[event.RequestPath]++
+	if event.StatusCode >= 400 || !IsSuspiciousPath(event.RequestPath) || IsScanner(event.UserAgent) {
+		window.pathHits[event.RequestPath]++
+	}
 
 	// Track 404 responses (probing for files/paths)
 	if event.StatusCode == 404 {
