@@ -171,8 +171,8 @@ const EgressNetwork = "flatrun-runs-egress"
 func (d *Docker) ensureEgressNetwork(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, err := d.cli.NetworkInspect(ctx, EgressNetwork, network.InspectOptions{}); err == nil {
-		return nil
+	if existing, err := d.cli.NetworkInspect(ctx, EgressNetwork, network.InspectOptions{}); err == nil {
+		return validateEgressNetwork(existing)
 	} else if !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("inspect egress network: %w", err)
 	}
@@ -184,8 +184,22 @@ func (d *Docker) ensureEgressNetwork(ctx context.Context) error {
 		opts.IPAM = &network.IPAM{Config: []network.IPAMConfig{{Subnet: d.EgressSubnet}}}
 	}
 	_, err := d.cli.NetworkCreate(ctx, EgressNetwork, opts)
-	if err != nil && !cerrdefs.IsConflict(err) {
+	if cerrdefs.IsConflict(err) {
+		existing, inspectErr := d.cli.NetworkInspect(ctx, EgressNetwork, network.InspectOptions{})
+		if inspectErr != nil {
+			return fmt.Errorf("inspect concurrently created egress network: %w", inspectErr)
+		}
+		return validateEgressNetwork(existing)
+	}
+	if err != nil {
 		return fmt.Errorf("create egress network: %w", err)
+	}
+	return nil
+}
+
+func validateEgressNetwork(existing network.Inspect) error {
+	if existing.Driver != "bridge" || existing.Options["com.docker.network.bridge.enable_icc"] != "false" {
+		return fmt.Errorf("network %s requires a bridge with inter-container communication disabled", EgressNetwork)
 	}
 	return nil
 }
