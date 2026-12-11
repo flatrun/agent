@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/flatrun/agent/pkg/securityprofile"
@@ -49,5 +50,26 @@ print(json.dumps({"api_version":"flatrun.collector-result/v1","process_status":"
 		if !passed {
 			t.Errorf("sandbox control failed: %s", name)
 		}
+	}
+}
+
+func TestCollectorDeclaredFailureCannotAdvanceCoverage(t *testing.T) {
+	image := os.Getenv("FLATRUN_SECURITY_TEST_IMAGE")
+	if image == "" {
+		t.Skip("set FLATRUN_SECURITY_TEST_IMAGE to a locally available immutable Python image")
+	}
+	for _, status := range []string{"failed", "", "unsupported"} {
+		t.Run(status, func(t *testing.T) {
+			command := `import json; print(json.dumps({"api_version":"flatrun.collector-result/v1","process_status":"STATUS","items":[{"indicator_count":1}],"omissions":[],"boundaries":[],"limitations":[],"coverage":{"declared_observation":"complete","manifest_processing":"complete","window_coverage":"complete"}}))`
+			runner := Runner{Images: []string{image}, ScratchRoot: t.TempDir()}
+			collector := securityprofile.Collector{ID: "failed", Image: image, Command: []string{"python3", "-c", strings.Replace(command, "STATUS", status, 1)}}
+			result, err := runner.Run(context.Background(), collector, securityprofile.Draft("python").Budget, Input{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.ProcessStatus != "failed" || result.Coverage.DeclaredObservation != "partial" || result.Coverage.WindowCoverage != "unknown" || len(result.Items) != 1 {
+				t.Fatalf("declared failure lost or valid findings discarded: %+v", result)
+			}
+		})
 	}
 }

@@ -99,6 +99,7 @@ func renderNftables(cfg *Config, _ sshSession) string {
 	fmt.Fprintf(&b, "    chain input {\n")
 	fmt.Fprintf(&b, "        type filter hook input priority 0; policy %s;\n", policyVerdict(inbound))
 	b.WriteString("        iif \"lo\" accept\n")
+	b.WriteString("        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } ip6 hoplimit 255 accept\n")
 	b.WriteString("        ct state established,related accept\n")
 	b.WriteString("        ct state invalid drop\n")
 
@@ -116,6 +117,7 @@ func renderNftables(cfg *Config, _ sshSession) string {
 	fmt.Fprintf(&b, "    chain output {\n")
 	fmt.Fprintf(&b, "        type filter hook output priority 0; policy %s;\n", policyVerdict(outbound))
 	b.WriteString("        oif \"lo\" accept\n")
+	b.WriteString("        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } ip6 hoplimit 255 accept\n")
 	b.WriteString("        ct state established,related accept\n")
 	for _, r := range cfg.Rules {
 		if r.Direction != DirOutbound {

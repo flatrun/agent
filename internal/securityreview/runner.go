@@ -72,6 +72,14 @@ var secretsPattern = regexp.MustCompile(`(?i)(bearer\s+[a-z0-9._~+/=-]+|(?:sk-|g
 var sensitiveKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|authorization|cookie|session|credential|private_key|api_key|linker|ldflags|build_settings)`)
 var credentialAssignment = regexp.MustCompile(`(?i)([a-z0-9_\-]*(?:password|passwd|secret|token|api_?key))(\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;]+)`)
 
+func (input Input) cleanup() {
+	for _, temporary := range []string{input.Snapshot, input.Metadata, input.Manifest} {
+		if temporary != "" {
+			_ = os.RemoveAll(temporary)
+		}
+	}
+}
+
 func Sanitize(value any) any {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -249,6 +257,9 @@ func (r Runner) Run(ctx context.Context, c securityprofile.Collector, b security
 	result.Boundaries = parsed.Boundaries
 	result.Limitations = append(result.Limitations, parsed.Limitations...)
 	result.Coverage = parsed.Coverage
+	if parsed.ProcessStatus != "completed" {
+		result.ProcessStatus = "failed"
+	}
 	if result.ProcessStatus != "completed" || runErr != nil || exit.ExitCode != 0 || out.truncated || stderr.truncated || len(result.Omissions) > 0 {
 		result.Coverage.DeclaredObservation = "partial"
 	}

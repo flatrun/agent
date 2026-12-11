@@ -52,17 +52,7 @@
         "null",
         "array"
       ],
-      "items": {
-        "type": [
-          "null",
-          "array"
-        ],
-        "items": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-        }
-      }
+      "items": true
     },
     "key_id": {
       "type": "string"

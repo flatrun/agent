@@ -122,7 +122,7 @@ def collect(root, runtime, preferred=None):
                         replacement = module.get("Replace", module)
                         if replacement.get("Path") and replacement.get("Version"):
                             items.append({"ecosystem": "go", "name": replacement["Path"], "version": replacement["Version"], "identity": "binary_metadata"})
-            except (OSError, ValueError, KeyError, TypeError, MemoryError, RecursionError, zipfile.BadZipFile, subprocess.SubprocessError):
+            except (OSError, ValueError, AttributeError, KeyError, TypeError, MemoryError, RecursionError, zipfile.BadZipFile, subprocess.SubprocessError):
                 omissions.append({"path": relative, "reason": "unreadable or unsupported metadata"})
     return items, omissions, boundaries
 

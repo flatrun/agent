@@ -11,7 +11,7 @@ import (
 )
 
 func TestEmbeddedProfileVersionsAreConstrained(t *testing.T) {
-	schema, err := jsonschema.ForType(reflect.TypeFor[securityreview.Proposal](), nil)
+	schema, err := jsonschema.ForType(reflect.TypeFor[securityreview.Proposal](), schemaOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,5 +40,32 @@ func TestEmbeddedProfileVersionsAreConstrained(t *testing.T) {
 			t.Fatalf("invalid embedded %s accepted", key)
 		}
 		profile[key] = original
+	}
+}
+
+func TestEvidenceAndCollectorSchemasAcceptJSONItems(t *testing.T) {
+	for _, value := range []any{
+		securityreview.CollectorResult{Items: []json.RawMessage{json.RawMessage(`{"indicator_count":1}`), json.RawMessage(`"observation"`)}},
+		securityreview.Envelope{Items: []json.RawMessage{json.RawMessage(`{"nested":{"items":[true,null,1]}}`)}},
+	} {
+		schema, err := jsonschema.ForType(reflect.TypeOf(value), schemaOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := schema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var instance any
+		if err = json.Unmarshal(data, &instance); err != nil {
+			t.Fatal(err)
+		}
+		if err = resolved.Validate(instance); err != nil {
+			t.Fatalf("%T rejects real serialized JSON items: %v", value, err)
+		}
 	}
 }

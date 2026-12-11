@@ -48,9 +48,14 @@ func (p *Plugin) status(cfg *Config) string {
 		return "disabled"
 	}
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.enforced {
-		table, err := p.runner.ListTable()
+	enforced := p.enforced
+	p.mu.RUnlock()
+	if enforced {
+		runner := p.runner
+		if runner == nil {
+			runner = newExecNftRunner()
+		}
+		table, err := runner.ListTable()
 		if err == nil && strings.TrimSpace(table) != "" {
 			return "applied"
 		}

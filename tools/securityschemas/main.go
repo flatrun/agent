@@ -21,7 +21,7 @@ func main() {
 		log.Fatal(err)
 	}
 	for name, value := range map[string]any{"access-event": securityprofile.AccessEvent{}, "profile": securityprofile.Profile{}, "policy": securityprofile.AccessPolicy{}, "collector-result": securityreview.CollectorResult{}, "evidence-envelope": securityreview.Envelope{}, "proposal": securityreview.Proposal{}, "report": securityreview.Report{}} {
-		schema, err := jsonschema.ForType(reflect.TypeOf(value), nil)
+		schema, err := jsonschema.ForType(reflect.TypeOf(value), schemaOptions())
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -45,6 +45,12 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+}
+
+func schemaOptions() *jsonschema.ForOptions {
+	return &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[json.RawMessage](): {},
+	}}
 }
 
 func constrainProfiles(schema *jsonschema.Schema, seen map[*jsonschema.Schema]bool) {

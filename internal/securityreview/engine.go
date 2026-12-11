@@ -210,21 +210,19 @@ func (e *Engine) process(ctx context.Context, r Report) error {
 			if inputs.Snapshot != "" {
 				manifest, manifestErr := e.Store.ReconcileSnapshot(d.Name, id+"."+collector.ID, snapshot)
 				if manifestErr != nil {
+					inputs.cleanup()
 					return manifestErr
 				}
 				manifestProcessing = manifest.ManifestProcessing
 				pendingManifest = &manifest
 				inputs.Manifest, err = WriteMetadata(e.Runner.ScratchRoot, manifest)
 				if err != nil {
+					inputs.cleanup()
 					return err
 				}
 			}
 			result, runErr := e.Runner.Run(ctx, collector, p.Budget, inputs)
-			for _, temporary := range []string{inputs.Metadata, inputs.Snapshot, inputs.Manifest} {
-				if temporary != "" {
-					_ = os.RemoveAll(temporary)
-				}
-			}
+			inputs.cleanup()
 			result.Coverage.ManifestProcessing = manifestProcessing
 			if runErr != nil || result.ProcessStatus != "completed" {
 				result.Coverage.ManifestProcessing = "unknown"
