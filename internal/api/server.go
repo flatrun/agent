@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	cryptoRand "crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/docker/docker/api/types/registry"
 	"io"
 	"log"
 	"math/big"
@@ -53,6 +55,8 @@ import (
 	"github.com/flatrun/agent/internal/pluginhost"
 	"github.com/flatrun/agent/internal/proxy"
 	"github.com/flatrun/agent/internal/routing"
+	"github.com/flatrun/agent/internal/runs"
+	"github.com/flatrun/agent/internal/runtimes"
 	"github.com/flatrun/agent/internal/scheduler"
 	"github.com/flatrun/agent/internal/secrets"
 	"github.com/flatrun/agent/internal/security"
@@ -89,6 +93,7 @@ type Server struct {
 	securityReviewCancel  context.CancelFunc
 	securityReviewContext context.Context
 	securityProposalSlots chan struct{}
+	workerPoolCursor      int
 	config                *config.Config
 	configPath            string
 	router                *gin.Engine
@@ -119,6 +124,7 @@ type Server struct {
 	trafficManager        *traffic.Manager
 	dashboards            *dashboards.Store
 	backupManager         *backup.Manager
+	runsManager           *runs.Manager
 	schedulerManager      *scheduler.Manager
 	auditManager          *audit.Manager
 	secretStore           *secrets.Store
@@ -136,6 +142,8 @@ type Server struct {
 	planStore             *plan.Store
 	deploysStore          *deploys.Store
 	builders              *build.Registry
+	deliveries            deliveryState
+	githubApp             *webhook.GitHubApp
 	webhooks              *webhook.Registry
 	runInBackground       func(func())
 	sleeper               *sleep.Controller
@@ -444,6 +452,7 @@ func New(cfg *config.Config, configPath string) *Server {
 	sleepContext, cancelSleep := context.WithCancel(context.Background())
 	s.sleepCancel = cancelSleep
 	go s.runSleepLoop(sleepContext)
+	go s.runWorkerPools(sleepContext)
 
 	if s.autoscaleStore != nil {
 		autoscaleContext, cancelAutoscale := context.WithCancel(context.Background())
@@ -492,6 +501,59 @@ func New(cfg *config.Config, configPath string) *Server {
 		}
 	}
 
+	runtime, runErr := runtimes.NewDockerWithHost(cfg.DockerSocket)
+	if runErr == nil {
+		var deploymentsPath string
+		deploymentsPath, runErr = filepath.Abs(cfg.DeploymentsPath)
+		if runErr == nil {
+			scopeHash := sha256.Sum256([]byte(deploymentsPath))
+			runtime.Scope = fmt.Sprintf("%x", scopeHash[:12])
+			runtime.EgressSubnet = cfg.Runs.EgressSubnet
+			runtime.RegistryAuth = func(image string) (string, error) {
+				allowed := false
+				for _, subscription := range cfg.Events.Subscriptions {
+					if subscription.Action == "github_runner" && subscription.GitHubRunner.Image == image {
+						allowed = true
+						break
+					}
+				}
+				if !allowed {
+					return "", nil
+				}
+
+				credential := credentialsManager.FindCredentialForImage(image)
+				if credential == nil {
+					return "", nil
+				}
+				return registry.EncodeAuthConfig(registry.AuthConfig{Username: credential.Username, Password: credential.Password, ServerAddress: credential.RegistryURL})
+			}
+			firecracker := runtimes.NewWarmRuntime(runtimes.NewFirecracker(cfg.Runs.Firecracker, runtime, runtime.Scope))
+			additional := []runtimes.Runtime{firecracker}
+			if len(cfg.Runs.Tart.Images) > 0 {
+				additional = append(additional, &runtimes.Tart{TartConfig: cfg.Runs.Tart, Scope: runtime.Scope})
+			}
+			s.runsManager, runErr = runs.NewManagerWithMemoryBudget(cfg.DeploymentsPath, runtime, cfg.Runs.Workers, cfg.Runs.MemoryBudgetBytes, additional...)
+			if runErr == nil {
+				for _, subscription := range cfg.Events.Subscriptions {
+					if subscription.Action != "github_runner" || subscription.GitHubRunner.WarmIdle == 0 {
+						continue
+					}
+					if err := s.runsManager.CheckRuntime(context.Background(), runtimes.TypeFirecracker); err != nil {
+						log.Printf("Warning: runner warm pool %s unavailable: %v", subscription.Name, err)
+						continue
+					}
+					spec := runnerSpec(subscription, subscription.Attributes["subject"], subscription.Attributes["branch"])
+					err := firecracker.AddPool(runtimes.Spec{Image: spec.Image, Resources: runtimes.Resources{CPUs: spec.CPUs, Memory: spec.MemoryBytes}, Network: runtimes.Network{Egress: true}, CacheKey: spec.CacheKey}, subscription.GitHubRunner.WarmIdle)
+					if err != nil {
+						log.Printf("Warning: runner warm pool %s: %v", subscription.Name, err)
+					}
+				}
+			}
+		}
+	}
+	if runErr != nil {
+		log.Printf("Warning: runs unavailable: %v", runErr)
+	}
 	s.setupRoutes()
 
 	return s
@@ -514,6 +576,7 @@ func (s *Server) setupRoutes() {
 		api.POST("/access/code", s.redeemApplicationAccessCode)
 		// Authenticated by the deployment's webhook secret, not a session.
 		api.POST("/hooks/:provider/:deployment", s.receiveWebhook)
+		api.POST("/event-hooks/:endpoint", s.receiveEvent)
 		// Reached through nginx's fallback when a sleeping deployment is down.
 		api.Any("/hooks/wake/:deployment", markProxyPage, s.wakeDeployment)
 		api.Any("/hooks/wake/:deployment/:service", markProxyPage, s.wakeService)
@@ -559,6 +622,7 @@ func (s *Server) setupRoutes() {
 		s.registerSecretRoutes(bodiless)
 		s.registerSecurityReviewRoutes(bodiless)
 		bodiless.GET("/security/management-preview", s.authMiddleware.RequirePermission(auth.PermSettingsRead), s.managementSecurityPreview)
+		s.registerRunRoutes(bodiless)
 		{
 			// Deployment endpoints
 			protected.GET("/deployments", s.authMiddleware.RequirePermission(auth.PermDeploymentsRead), s.listDeployments)
@@ -656,6 +720,8 @@ func (s *Server) setupRoutes() {
 			protected.PUT("/notifications/rules", s.authMiddleware.RequirePermission(auth.PermNotificationsWrite), s.updateNotificationRules)
 			protected.PUT("/notifications/targets", s.authMiddleware.RequirePermission(auth.PermNotificationsWrite), s.updateNotificationTargets)
 			protected.POST("/notifications/test", s.authMiddleware.RequirePermission(auth.PermNotificationsWrite), s.testNotification)
+			protected.GET("/events/subscriptions", s.authMiddleware.RequirePermission(auth.PermConfigRead), s.listEventSubscriptions)
+			protected.GET("/events/deliveries", s.authMiddleware.RequirePermission(auth.PermConfigRead), s.listEventDeliveries)
 			protected.GET("/config", s.authMiddleware.RequirePermission(auth.PermConfigRead), s.listConfig)
 			protected.GET("/config/*key", s.authMiddleware.RequirePermission(auth.PermConfigRead), s.getConfigKey)
 			protected.PUT("/config/*key", s.authMiddleware.RequirePermission(auth.PermConfigWrite), s.updateConfigKey)
@@ -1140,6 +1206,13 @@ func (s *Server) Start() error {
 func (s *Server) Stop() error {
 	if s.securityReviewCancel != nil {
 		s.securityReviewCancel()
+	}
+	s.deliveries.mu.Lock()
+	s.deliveries.closed = true
+	s.deliveries.mu.Unlock()
+	s.deliveries.wg.Wait()
+	if s.runsManager != nil {
+		_ = s.runsManager.Close()
 	}
 	if s.sleepCancel != nil {
 		s.sleepCancel()
@@ -2394,6 +2467,15 @@ func (s *Server) updateDeploymentMetadata(c *gin.Context) {
 		})
 		return
 	}
+	if _, sent := sentFields["worker_pools"]; sent {
+		if !s.requireDeploymentAccess(c, name, auth.AccessLevelAdmin) {
+			return
+		}
+		if err := validateWorkerPools(incoming.WorkerPools, deployment.Services); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
 	if _, sentHealthCheck := sentFields["healthcheck"]; sentHealthCheck {
 		if err := validateHealthCheckConfig(incoming.HealthCheck); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -2536,6 +2618,9 @@ func mergeMetadata(existing, incoming *models.ServiceMetadata, sentFields map[st
 	}
 
 	merged := *existing
+	if _, sent := sentFields["worker_pools"]; sent {
+		merged.WorkerPools = incoming.WorkerPools
+	}
 
 	if _, ok := sentFields["name"]; ok {
 		merged.Name = incoming.Name

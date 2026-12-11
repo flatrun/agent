@@ -69,11 +69,46 @@ func ApplyServiceDomains(services []Service, meta *ServiceMetadata) {
 	}
 }
 
+type WorkerPool struct {
+	ReadyList         string   `yaml:"ready_list,omitempty" json:"ready_list,omitempty"`
+	ProcessingList    string   `yaml:"processing_list,omitempty" json:"processing_list,omitempty"`
+	JobsPerWorker     int      `yaml:"jobs_per_worker,omitempty" json:"jobs_per_worker,omitempty"`
+	Services          []string `yaml:"services,omitempty" json:"services,omitempty"`
+	Type              string   `yaml:"type,omitempty" json:"type,omitempty"`
+	Service           string   `yaml:"service,omitempty" json:"service,omitempty"`
+	ProbeService      string   `yaml:"probe_service,omitempty" json:"probe_service,omitempty"`
+	Min               int      `yaml:"min,omitempty" json:"min,omitempty"`
+	Max               int      `yaml:"max,omitempty" json:"max,omitempty"`
+	Lane              string   `yaml:"lane,omitempty" json:"lane,omitempty"`
+	IdleSeconds       int      `yaml:"idle_seconds,omitempty" json:"idle_seconds,omitempty"`
+	DrainOnTerm       bool     `yaml:"drain_on_term,omitempty" json:"drain_on_term,omitempty"`
+	WorkerMemoryBytes uint64   `yaml:"worker_memory_bytes" json:"worker_memory_bytes"`
+}
+
+func (p WorkerPool) WorkerLane() string {
+	if p.Lane == "" {
+		return "all"
+	}
+	return p.Lane
+}
+
+func (p WorkerPool) DemandCommand() []string {
+	switch p.Type {
+	case "sourceant":
+		return []string{"sourceant", "work", "--lane", p.WorkerLane(), "--print-demand"}
+	case "redis-lists":
+		return []string{"redis-cli", "--raw", "EVAL_RO", `return redis.call("LLEN", KEYS[1])+redis.call("LLEN", KEYS[2])`, "2", p.ReadyList, p.ProcessingList}
+	default:
+		return nil
+	}
+}
+
 type ServiceMetadata struct {
-	Name string `yaml:"name" json:"name"`
-	Type string `yaml:"type" json:"type"`
-	Kind string `yaml:"kind,omitempty" json:"kind,omitempty"`
-	Logo Logo   `yaml:"logo,omitempty" json:"logo,omitempty"`
+	WorkerPools []WorkerPool `yaml:"worker_pools,omitempty" json:"worker_pools,omitempty"`
+	Name        string       `yaml:"name" json:"name"`
+	Type        string       `yaml:"type" json:"type"`
+	Kind        string       `yaml:"kind,omitempty" json:"kind,omitempty"`
+	Logo        Logo         `yaml:"logo,omitempty" json:"logo,omitempty"`
 	// Template is the template the project was created from.
 	Template        string                   `yaml:"template,omitempty" json:"template,omitempty"`
 	SecurityProfile *securityprofile.Profile `yaml:"security_profile,omitempty" json:"security_profile,omitempty"`

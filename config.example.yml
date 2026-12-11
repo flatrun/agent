@@ -168,3 +168,18 @@ templates:
         # Enable once the marketplace API is ready; it then takes priority over GitHub.
         enabled: false
         url: ""
+
+runs:
+  workers: 2
+  memory_budget_bytes: 0
+  egress_subnet: ""
+  tart:
+    images: {}
+  firecracker:
+    binary: firecracker
+    jailer: jailer
+    kernel: ""
+    state_dir: /var/lib/flatrun/firecracker
+    chroot_base_dir: /srv/jailer
+    guest_init: ""
+    default_memory: 268435456

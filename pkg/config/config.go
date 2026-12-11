@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flatrun/agent/internal/runtimes"
 	"github.com/flatrun/agent/pkg/models"
 	"gopkg.in/yaml.v3"
 )
@@ -43,7 +44,17 @@ type CapacityConfig struct {
 	OfferToFleet               bool    `yaml:"offer_to_fleet" json:"offer_to_fleet"`
 }
 
+type RunsConfig struct {
+	MemoryBudgetBytes uint64              `yaml:"memory_budget_bytes" json:"memory_budget_bytes"`
+	Tart              runtimes.TartConfig `yaml:"tart" json:"tart"`
+	Firecracker       FirecrackerConfig   `yaml:"firecracker" json:"firecracker"`
+	Workers           int                 `yaml:"workers" json:"workers"`
+	EgressSubnet      string              `yaml:"egress_subnet" json:"egress_subnet"`
+}
+
 type Config struct {
+	Events          EventsConfig          `yaml:"events" json:"events"`
+	Runs            RunsConfig            `yaml:"runs" json:"runs"`
 	ConfigVersion   int                   `yaml:"config_version" json:"config_version"`
 	SecurityReviews SecurityReviewsConfig `yaml:"security_reviews" json:"security_reviews"`
 	DeploymentsPath string                `yaml:"deployments_path"`
@@ -385,10 +396,33 @@ func Load(path string) (*Config, error) {
 	if err := ValidateManagement(&cfg); err != nil {
 		return nil, err
 	}
+	if err := cfg.Events.Validate(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
 }
 
 func setDefaults(cfg *Config) {
+	cfg.Events.SetDefaults()
+	if cfg.Runs.Firecracker.Binary == "" {
+		cfg.Runs.Firecracker.Binary = "firecracker"
+	}
+	if cfg.Runs.Firecracker.Jailer == "" {
+		cfg.Runs.Firecracker.Jailer = "jailer"
+	}
+	if cfg.Runs.Firecracker.ChrootBaseDir == "" {
+		cfg.Runs.Firecracker.ChrootBaseDir = "/srv/jailer"
+	}
+	if cfg.Runs.Firecracker.StateDir == "" {
+		cfg.Runs.Firecracker.StateDir = "/var/lib/flatrun/firecracker"
+	}
+	if cfg.Runs.Firecracker.DefaultMemory == 0 {
+		cfg.Runs.Firecracker.DefaultMemory = 256 << 20
+	}
+
+	if cfg.Runs.Workers <= 0 {
+		cfg.Runs.Workers = 2
+	}
 	if cfg.DeploymentsPath == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			cfg.DeploymentsPath = home + "/flatrun/deployments"
