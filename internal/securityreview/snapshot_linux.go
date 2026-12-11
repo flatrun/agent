@@ -211,7 +211,7 @@ func SnapshotFiles(ctx context.Context, scratch, root string, paths []string, bu
 	return snapshot, ctx.Err()
 }
 
-var snapshotCredentialAssignment = regexp.MustCompile(`(?i)["']?[a-z0-9_]*(?:password|passwd|secret|token|api_?key|session|cookie|credential|private_key)[a-z0-9_]*["']?\s*(?:=>|[:=])\s*\S`)
+var snapshotCredentialAssignment = regexp.MustCompile(`(?i)["']?[a-z0-9_]*(?:password|passwd|secret|token|api_?key|session|cookie|credential|authorization|private[-_]?key)[a-z0-9_]*["']?\s*(?:=>|[:=])\s*\S`)
 var snapshotPrivateKey = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 
 func sensitiveSnapshotPath(path string) bool {

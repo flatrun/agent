@@ -80,7 +80,7 @@ func TestDeepSnapshotPathsPreserveOtherFiles(t *testing.T) {
 
 func TestSnapshotExcludesCredentialAndSessionInputs(t *testing.T) {
 	root := t.TempDir()
-	for name, body := range map[string]string{".env": "APP_NAME=demo", "config.php": "<?php $password = 'your-api-key-here';", "valid.php": "<?php echo 1;"} {
+	for name, body := range map[string]string{".env": "APP_NAME=demo", "config.php": "<?php $password = 'your-api-key-here';", "request.txt": "Authorization: Basic example-only", "camel.json": `{"privateKey": "example-only"}`, "hyphen.yml": "private-key: example-only", "valid.php": "<?php echo 1;"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +95,7 @@ func TestSnapshotExcludesCredentialAndSessionInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".env", "config.php", "sessions"} {
+	for _, name := range []string{".env", "config.php", "sessions", "request.txt", "camel.json", "hyphen.yml"} {
 		if _, err := os.Stat(filepath.Join(snapshot.Path, name)); !os.IsNotExist(err) {
 			t.Fatalf("credential or session input retained: %s %v", name, err)
 		}
