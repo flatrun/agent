@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/flatrun/agent/pkg/models"
 )
 
-func (m *Manager) WakePoolWorker(ctx context.Context, deployment string, slots []string) (bool, error) {
+func (m *Manager) WakePoolWorker(ctx context.Context, deployment string, pool models.WorkerPool, available uint64) (bool, error) {
+	slots := pool.Services
 	if m.apiClient == nil || len(slots) < 2 {
 		return false, fmt.Errorf("worker pool requires Docker and at least two services")
 	}
@@ -58,6 +60,13 @@ func (m *Manager) WakePoolWorker(ctx context.Context, deployment string, slots [
 	if err != nil || service == "" {
 		return false, err
 	}
+	if c := services[service]; c.State == container.StatePaused {
+		return m.resumePoolWorker(ctx, c.ID, available)
+	}
+	fits, err := m.workerMemoryFits(ctx, available, pool.WorkerMemoryBytes)
+	if err != nil || !fits {
+		return false, err
+	}
 	_, err = m.executor.runCompose(d.Path, []RunOption{WithContext(ctx)}, "up", "-d", "--no-deps", "--no-build", "--pull", "never", "--", service)
 	return err == nil, err
 }
@@ -100,11 +109,14 @@ func nextPoolWorker(services map[string]container.Summary, slots []string, repor
 	}
 	active := 0
 	next := ""
+	paused := ""
 	for _, name := range slots {
 		svc := services[name]
 		switch svc.State {
 		case container.StatePaused:
-			continue
+			if paused == "" && name != slots[0] {
+				paused = name
+			}
 		case container.StateRunning, container.StateRestarting:
 			active++
 		case "", container.StateExited, container.StateCreated:
@@ -117,6 +129,9 @@ func nextPoolWorker(services map[string]container.Summary, slots []string, repor
 	}
 	if active >= *demand.Workers {
 		return "", nil
+	}
+	if next == "" {
+		next = paused
 	}
 	return next, nil
 }

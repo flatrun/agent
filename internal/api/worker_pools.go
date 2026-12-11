@@ -146,12 +146,9 @@ func (s *Server) wakePoolWorker(ctx context.Context, deployment string, pool mod
 		return false, err
 	}
 	reserve := s.config.Capacity.HostMemoryReserve
-	fits := memory.Available >= reserve && memory.Available-reserve >= pool.WorkerMemoryBytes
+	available := memory.Available - min(memory.Available, reserve)
 	if pool.Type != "" {
-		return s.manager.ReconcileWorkerPool(ctx, deployment, pool, memory.Available-min(memory.Available, reserve))
+		return s.manager.ReconcileWorkerPool(ctx, deployment, pool, available)
 	}
-	if !fits {
-		return false, nil
-	}
-	return s.manager.WakePoolWorker(ctx, deployment, pool.Services)
+	return s.manager.WakePoolWorker(ctx, deployment, pool, available)
 }

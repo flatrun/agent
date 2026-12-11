@@ -229,6 +229,19 @@ while not stopping:
 	enqueue(5)
 	report(5)
 	until(3)
+	ids, err := exec.Command("docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+name, "--filter", "label=io.flatrun.worker.slot=1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedID := strings.TrimSpace(string(ids))
+	if err := exec.Command("docker", "pause", pausedID).Run(); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	state, err := exec.Command("docker", "inspect", "--format", "{{.State.Status}}", pausedID).Output()
+	if err != nil || strings.TrimSpace(string(state)) != "running" || count() != 3 {
+		t.Fatalf("paused pool slot: %s %v", state, err)
+	}
 	// Recreate the controller while the containers still own their jobs.
 	s = &Server{manager: docker.NewManager(root), config: s.config}
 	report(5)

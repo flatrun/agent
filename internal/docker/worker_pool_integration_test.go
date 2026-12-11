@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"fmt"
+	"github.com/flatrun/agent/pkg/models"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,15 +55,37 @@ services:
 	compose("exec", "-T", "warm", "python", "-c", `import json,time; open("/tmp/worker-demand.json","w").write(json.dumps({"workers":2,"observed_at":int(time.time())}))`)
 	manager := NewManager(root)
 	slots := []string{"warm", "extra", "reserve"}
-	started, err := manager.WakePoolWorker(context.Background(), name, slots)
+	pool := models.WorkerPool{Services: slots, WorkerMemoryBytes: 1 << 30}
+	if err := manager.SaveMetadata(name, &models.ServiceMetadata{Name: name, WorkerPools: []models.WorkerPool{pool}}); err != nil {
+		t.Fatal(err)
+	}
+	wake := func(available uint64) (bool, error) {
+		return manager.WakePoolWorker(context.Background(), name, pool, available)
+	}
+	if started, err := wake(pool.WorkerMemoryBytes); err != nil || started {
+		t.Fatalf("warm worker peak was not reserved: %v %v", started, err)
+	}
+	started, err := wake(4 << 30)
 	if err != nil || !started {
 		t.Fatalf("wake: %t, %v", started, err)
 	}
 	if got := compose("ps", "--status", "running", "--services"); !strings.Contains(got, "extra") || strings.Contains(got, "reserve") {
 		t.Fatalf("running services: %s", got)
 	}
-	started, err = manager.WakePoolWorker(context.Background(), name, slots)
+	started, err = wake(4 << 30)
 	if err != nil || started {
 		t.Fatalf("repeat: %t, %v", started, err)
+	}
+	compose("exec", "-T", "warm", "python", "-c", `import json,time; open("/tmp/worker-demand.json","w").write(json.dumps({"workers":3,"observed_at":int(time.time())}))`)
+	if started, err := wake(4 << 30); err != nil || !started {
+		t.Fatalf("fill last slot: %v %v", started, err)
+	}
+	compose("pause", "extra")
+	id := compose("ps", "--all", "-q", "extra")
+	if started, err := wake(4 << 30); err != nil || !started {
+		t.Fatalf("resume: %v %v", started, err)
+	}
+	if got := compose("ps", "--status", "running", "-q", "extra"); got != id || id == "" {
+		t.Fatalf("expected original container %s running, got %s", id, got)
 	}
 }

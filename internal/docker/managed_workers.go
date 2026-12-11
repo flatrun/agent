@@ -44,6 +44,9 @@ func (m *Manager) ReconcileWorkerPool(ctx context.Context, deployment string, p 
 	occupied := map[int]container.Summary{}
 	probe := ""
 	unmanaged := 0
+	unmanagedPaused := 0
+	pausedSlot := 0
+	pausedCount := 0
 	for _, c := range containers {
 		if c.State == container.StateExited || c.State == container.StateDead {
 			continue
@@ -58,9 +61,18 @@ func (m *Manager) ReconcileWorkerPool(ctx context.Context, deployment string, p 
 		slot, err := strconv.Atoi(c.Labels[workerSlotLabel])
 		if err != nil || slot < 1 || c.Labels[workerRootLabel] != m.workerRootID() || !slices.Contains(c.Names, "/"+slotName(deployment, service, slot)) {
 			unmanaged++
+			if c.State == container.StatePaused {
+				unmanagedPaused++
+			}
 			continue
 		}
 		occupied[slot] = c
+		if c.State == container.StatePaused {
+			pausedCount++
+			if pausedSlot == 0 || slot < pausedSlot {
+				pausedSlot = slot
+			}
+		}
 	}
 	key := slotName(deployment, p.Service, 0)
 	if probe == "" {
@@ -79,13 +91,18 @@ func (m *Manager) ReconcileWorkerPool(ctx context.Context, deployment string, p 
 	}
 	target := min(p.Max, max(p.Min, demand))
 	count := len(occupied) + unmanaged
-	if count <= target {
+	active := count - pausedCount - unmanagedPaused
+	if active < target && pausedSlot != 0 {
+		delete(m.poolIdleSince, key)
+		return m.resumePoolWorker(ctx, occupied[pausedSlot].ID, available)
+	}
+	if active <= target {
 		delete(m.poolIdleSince, key)
 	}
-	if count == target {
+	if active == target || (active < target && count >= p.Max) {
 		return false, nil
 	}
-	if count < target {
+	if active < target {
 		fits, err := m.workerMemoryFits(ctx, available, p.WorkerMemoryBytes)
 		if !fits || err != nil {
 			return false, err
@@ -187,7 +204,26 @@ func (m *Manager) workerMemoryFits(ctx context.Context, available, requested uin
 	if requested > available {
 		return false, nil
 	}
-	containers, err := m.apiClient.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", workerMemoryLabel))})
+	deployments, err := m.FindDeployments()
+	if err != nil {
+		return false, err
+	}
+	named := make(map[[2]string]uint64)
+	for _, d := range deployments {
+		if d.Metadata == nil {
+			continue
+		}
+		for _, pool := range d.Metadata.WorkerPools {
+			if pool.Type != "" {
+				continue
+			}
+			project := m.executor.getProjectName(d.Path)
+			for _, service := range pool.Services {
+				named[[2]string{project, service}] = pool.WorkerMemoryBytes
+			}
+		}
+	}
+	containers, err := m.apiClient.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", composeProjectLabel))})
 	if err != nil {
 		return false, err
 	}
@@ -196,9 +232,16 @@ func (m *Manager) workerMemoryFits(ctx context.Context, available, requested uin
 		if c.State == container.StateExited || c.State == container.StateDead {
 			continue
 		}
-		peak, err := strconv.ParseUint(c.Labels[workerMemoryLabel], 10, 64)
-		if err != nil {
-			return false, fmt.Errorf("invalid worker memory reservation")
+		peak := named[[2]string{c.Labels[composeProjectLabel], c.Labels[composeServiceLabel]}]
+		if label, ok := c.Labels[workerMemoryLabel]; ok {
+			reserved, err := strconv.ParseUint(label, 10, 64)
+			if err != nil {
+				return false, fmt.Errorf("invalid worker memory reservation")
+			}
+			peak = max(peak, reserved)
+		}
+		if peak == 0 {
+			continue
 		}
 		if c.State == container.StateRunning {
 			usage, err := m.apiClient.cli.ContainerStatsOneShot(ctx, c.ID)
@@ -288,4 +331,14 @@ func workerMode(p models.WorkerPool, slot int) string {
 		idle = poolIdleSeconds(p)
 	}
 	return fmt.Sprintf("%s.%s.%d.%d", p.Type, p.WorkerLane(), idle, p.WorkerMemoryBytes)
+}
+
+func (m *Manager) resumePoolWorker(ctx context.Context, id string, available uint64) (bool, error) {
+	// The paused container already holds its slot and its peak reservation.
+	fits, err := m.workerMemoryFits(ctx, available, 0)
+	if err != nil || !fits {
+		return false, err
+	}
+	err = m.apiClient.cli.ContainerUnpause(ctx, id)
+	return err == nil, err
 }
