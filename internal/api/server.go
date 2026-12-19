@@ -7088,6 +7088,7 @@ func (s *Server) getSystemStats(c *gin.Context) {
 	depStats := gin.H{
 		"total_deployments": len(deployments),
 		"running":           0,
+		"degraded":          0,
 		"stopped":           0,
 		"error":             0,
 		"unknown":           0,
@@ -7096,6 +7097,8 @@ func (s *Server) getSystemStats(c *gin.Context) {
 		switch d.Status {
 		case "running":
 			depStats["running"] = depStats["running"].(int) + 1
+		case "degraded":
+			depStats["degraded"] = depStats["degraded"].(int) + 1
 		case "stopped":
 			depStats["stopped"] = depStats["stopped"].(int) + 1
 		case "error":

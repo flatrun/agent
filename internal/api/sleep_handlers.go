@@ -69,7 +69,7 @@ func (s *Server) putIdleDeploymentsToSleep(ctx context.Context, now time.Time) [
 	var targets []sleep.Target
 	for _, d := range deployments {
 		cfg := sleepConfigOf(d.Metadata)
-		if cfg == nil || cfg.Sleeping || d.Status != "running" {
+		if cfg == nil || cfg.Sleeping || !models.StatusIsUp(d.Status) {
 			continue
 		}
 		targets = append(targets, sleep.Target{Name: d.Name, IdleFor: time.Duration(cfg.IdleMinutes) * time.Minute})
@@ -173,7 +173,7 @@ func (s *Server) wakeDeployment(c *gin.Context) {
 		c.Data(http.StatusBadGateway, "text/html; charset=utf-8", []byte(unavailablePage()))
 		return
 	}
-	if deployment.Metadata.Sleep.Sleeping && deployment.Status != "running" {
+	if deployment.Metadata.Sleep.Sleeping && !models.StatusIsUp(deployment.Status) {
 		if _, created := s.startDeploymentJob(name, "start", actionOptions{}); created {
 			log.Printf("Waking %s on request", name)
 		}

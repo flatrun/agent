@@ -39,6 +39,12 @@ type Service struct {
 	Domains []string `json:"domains,omitempty"`
 	// DependsOn names the services this one waits for.
 	DependsOn []string `json:"depends_on,omitempty"`
+	// RunsOnce is set when another service waits for this one with
+	// service_completed_successfully, so it is expected to exit.
+	RunsOnce bool `json:"runs_once,omitempty"`
+	// Profiles are the compose profiles the service belongs to; compose
+	// does not start it unless one of them is enabled.
+	Profiles []string `json:"profiles,omitempty"`
 }
 
 type ServiceMount struct {
@@ -581,7 +587,16 @@ const (
 	StatusStopped DeploymentStatus = "stopped"
 	StatusError   DeploymentStatus = "error"
 	StatusUnknown DeploymentStatus = "unknown"
+	// StatusDegraded is a deployment with containers up while a service it
+	// needs has none running.
+	StatusDegraded DeploymentStatus = "degraded"
 )
+
+// StatusIsUp reports whether a deployment status means its containers are
+// serving, which a degraded deployment still is.
+func StatusIsUp(status string) bool {
+	return status == string(StatusRunning) || status == string(StatusDegraded)
+}
 
 type DeploymentSecurityConfig struct {
 	Enabled        bool                  `yaml:"enabled" json:"enabled"`

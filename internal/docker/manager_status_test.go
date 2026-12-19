@@ -238,3 +238,52 @@ func TestApplyContainersCountsRunningReplicas(t *testing.T) {
 		t.Fatalf("app running replicas = %d, want 0", got)
 	}
 }
+
+func TestApplyContainersReportsDegradedWhenANeededServiceIsDown(t *testing.T) {
+	deployment := &models.Deployment{
+		Name: "sourceant",
+		Metadata: &models.ServiceMetadata{
+			ServiceSettings: map[string]models.ServiceSettings{"reports": {AllowDown: true}},
+		},
+		Services: []models.Service{
+			{Name: "app", Replicas: 1},
+			{Name: "webservice-worker", Replicas: 1},
+			{Name: "webservice-setup", Replicas: 1, RunsOnce: true},
+			{Name: "reports", Replicas: 1},
+		},
+	}
+
+	applyContainers(deployment, []container.Summary{
+		summary(container.StateRunning, "Up 2 days (healthy)", "app"),
+		summary(container.StateExited, "Exited (0) 13 hours ago", "webservice-setup"),
+	})
+	if deployment.Status != string(models.StatusDegraded) {
+		t.Fatalf("Status = %q, want degraded while webservice-worker has no container", deployment.Status)
+	}
+
+	applyContainers(deployment, []container.Summary{
+		summary(container.StateRunning, "Up 2 days (healthy)", "app"),
+		summary(container.StateExited, "Exited (0) 13 hours ago", "webservice-setup"),
+		summary(container.StateRestarting, "Restarting (1) 3 seconds ago", "webservice-worker"),
+	})
+	if deployment.Status != string(models.StatusDegraded) {
+		t.Fatalf("Status = %q, want degraded while webservice-worker keeps restarting", deployment.Status)
+	}
+
+	applyContainers(deployment, []container.Summary{
+		summary(container.StateRunning, "Up 2 days (healthy)", "app"),
+		summary(container.StateExited, "Exited (0) 13 hours ago", "webservice-setup"),
+		summary(container.StateRunning, "Up 2 minutes", "webservice-worker"),
+	})
+	if deployment.Status != string(models.StatusRunning) {
+		t.Fatalf("Status = %q, want running once every needed service is up", deployment.Status)
+	}
+}
+
+func TestApplyContainersLeavesStoppedDeploymentsStopped(t *testing.T) {
+	deployment := &models.Deployment{Name: "sourceant", Services: []models.Service{{Name: "app", Replicas: 1}}}
+	applyContainers(deployment, nil)
+	if deployment.Status != string(models.StatusStopped) {
+		t.Fatalf("Status = %q, want stopped", deployment.Status)
+	}
+}

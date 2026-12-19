@@ -65,7 +65,7 @@ func RenderOverlay(settings map[string]models.ServiceSettings) ([]byte, error) {
 	sort.Strings(names)
 	for _, name := range names {
 		s := settings[name]
-		if s.IsEmpty() {
+		if !s.ChangesCompose() {
 			continue
 		}
 		svc := overlayService{Restart: s.Restart}

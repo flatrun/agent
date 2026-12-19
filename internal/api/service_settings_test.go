@@ -206,3 +206,33 @@ func TestContainerLimitsAreNotSavedWhenTheDeploymentRequiresPlans(t *testing.T) 
 		t.Fatalf("service.yml changed outside a plan: %+v", deployment.Metadata.ServiceSettings)
 	}
 }
+
+func TestAllowDownIsSavedWithoutAnOverlay(t *testing.T) {
+	s, tmpDir, url := serviceSettingsServer(t, nil)
+
+	resp, body := doJSON(t, http.MethodPut, url, map[string]any{"allow_down": true})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %v", resp.StatusCode, body)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "shop", models.ComposeOverlayFile)); !os.IsNotExist(err) {
+		t.Fatalf("allow_down is not a compose setting and must not create an overlay, stat err = %v", err)
+	}
+	deployment, _ := s.manager.GetDeployment("shop")
+	if !deployment.Metadata.ServiceSettings["web"].AllowDown {
+		t.Fatalf("service.yml settings = %+v", deployment.Metadata.ServiceSettings)
+	}
+
+	resp, body = doJSON(t, http.MethodGet, url, nil)
+	settings, _ := body["settings"].(map[string]any)
+	if resp.StatusCode != http.StatusOK || settings["allow_down"] != true {
+		t.Fatalf("GET = %d %v", resp.StatusCode, body)
+	}
+
+	if resp, body := doJSON(t, http.MethodPut, url, map[string]any{}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %v", resp.StatusCode, body)
+	}
+	data, _ := os.ReadFile(filepath.Join(tmpDir, "shop", "service.yml"))
+	if strings.Contains(string(data), "allow_down") {
+		t.Fatalf("cleared settings must not keep allow_down:\n%s", data)
+	}
+}

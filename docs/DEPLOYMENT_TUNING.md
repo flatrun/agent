@@ -80,6 +80,7 @@ review the change first).
 | `logging.max_size` / `logging.max_files` | `10m` / `3` | Rotate the container's json-file log. |
 | `environment` | `{"APP_ENV": "production"}` | Variables merged over the compose file's own. Values are literal; `$` is not expanded. |
 | `command` / `entrypoint` | `["php-fpm", "-F"]` | Replace the image's command or entrypoint. |
+| `allow_down` | `true` | Keep the deployment reported as running while this service has no running container. FlatRun keeps it in `service.yml` only; it is not written to the overlay. |
 
 The agent renders the settings into `docker-compose.flatrun.yml` next to the
 deployment's compose file and passes it to compose after that file, so the
@@ -93,6 +94,20 @@ overlay stays as it was; the overlay it replaces is kept as
 `docker-compose.flatrun.yml.bak`. The running container keeps its current
 settings until the service is recreated, which the service panel offers
 after saving.
+
+## Services that must be running
+
+A deployment whose containers are up reports `degraded` instead of `running`
+when a service it needs has no running container, and its diagnostics name
+that service. Every service is needed except one that:
+
+- another service waits for with `condition: service_completed_successfully`,
+  such as a migration;
+- belongs to a compose profile, which compose does not start;
+- asks for zero replicas;
+- is asleep under per-service sleep;
+- is a worker pool slot that FlatRun starts on demand;
+- has `allow_down: true` in its settings.
 
 ## Per-service sleep
 

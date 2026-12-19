@@ -27,15 +27,14 @@ type composeFile struct {
 }
 
 type composeService struct {
-	Image    string          `yaml:"image"`
-	Ports    []interface{}   `yaml:"ports"`
-	Expose   []interface{}   `yaml:"expose"`
-	Networks composeNetworks `yaml:"networks"`
-	Volumes  []composeMount  `yaml:"volumes"`
-	Scale    *int            `yaml:"scale"`
-	// depends_on is a list or a map keyed by service, the same two shapes
-	// networks take.
-	DependsOn composeNetworks `yaml:"depends_on"`
+	Image     string           `yaml:"image"`
+	Ports     []interface{}    `yaml:"ports"`
+	Expose    []interface{}    `yaml:"expose"`
+	Networks  composeNetworks  `yaml:"networks"`
+	Volumes   []composeMount   `yaml:"volumes"`
+	Scale     *int             `yaml:"scale"`
+	DependsOn composeDependsOn `yaml:"depends_on"`
+	Profiles  []string         `yaml:"profiles"`
 	Deploy    struct {
 		Replicas *int `yaml:"replicas"`
 	} `yaml:"deploy"`
@@ -69,6 +68,36 @@ func (n *composeNetworks) UnmarshalYAML(node *yaml.Node) error {
 			values = append(values, node.Content[i].Value)
 		}
 		*n = values
+	}
+	return nil
+}
+
+// composeDependsOn is depends_on as a list of names or a map keyed by
+// service whose entries may set a condition.
+type composeDependsOn struct {
+	Names []string
+	// Completed are the services waited on with service_completed_successfully.
+	Completed []string
+}
+
+func (d *composeDependsOn) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.SequenceNode:
+		return node.Decode(&d.Names)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			name := node.Content[i].Value
+			d.Names = append(d.Names, name)
+			var entry struct {
+				Condition string `yaml:"condition"`
+			}
+			if err := node.Content[i+1].Decode(&entry); err != nil {
+				return err
+			}
+			if entry.Condition == "service_completed_successfully" {
+				d.Completed = append(d.Completed, name)
+			}
+		}
 	}
 	return nil
 }
@@ -294,9 +323,12 @@ func (d *Discovery) parseComposeServices(composePath string) ([]models.Service, 
 			Networks: []string(svc.Networks),
 			Replicas: svc.replicas(),
 		}
-		if len(svc.DependsOn) > 0 {
-			service.DependsOn = append([]string(nil), svc.DependsOn...)
+		if len(svc.DependsOn.Names) > 0 {
+			service.DependsOn = append([]string(nil), svc.DependsOn.Names...)
 			sort.Strings(service.DependsOn)
+		}
+		if len(svc.Profiles) > 0 {
+			service.Profiles = append([]string(nil), svc.Profiles...)
 		}
 		for _, v := range svc.Volumes {
 			if v.Mount.Target != "" {
@@ -320,6 +352,16 @@ func (d *Discovery) parseComposeServices(composePath string) ([]models.Service, 
 		services = append(services, service)
 	}
 	sort.Slice(services, func(i, j int) bool { return services[i].Name < services[j].Name })
+
+	runsOnce := map[string]bool{}
+	for _, svc := range compose.Services {
+		for _, name := range svc.DependsOn.Completed {
+			runsOnce[name] = true
+		}
+	}
+	for i := range services {
+		services[i].RunsOnce = runsOnce[services[i].Name]
+	}
 
 	return services, nil
 }

@@ -21,6 +21,9 @@ type ServiceSettings struct {
 	Environment map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Command     []string          `yaml:"command,omitempty" json:"command,omitempty"`
 	Entrypoint  []string          `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
+	// AllowDown keeps the deployment reported as running while this
+	// service has no running container. It is not a compose setting.
+	AllowDown bool `yaml:"allow_down,omitempty" json:"allow_down,omitempty"`
 }
 
 // ServiceResources are hard limits; CPUs is a decimal count ("0.5") and
@@ -43,12 +46,17 @@ var (
 )
 
 // IsEmpty reports whether the settings change nothing, so the service can
-// be dropped from service.yml and the overlay.
+// be dropped from service.yml.
 func (s ServiceSettings) IsEmpty() bool {
-	return (s.Resources == nil || (s.Resources.CPUs == "" && s.Resources.Memory == "")) &&
+	return !s.AllowDown && !s.ChangesCompose()
+}
+
+// ChangesCompose reports whether the settings put anything in the overlay.
+func (s ServiceSettings) ChangesCompose() bool {
+	return !((s.Resources == nil || (s.Resources.CPUs == "" && s.Resources.Memory == "")) &&
 		s.Restart == "" &&
 		(s.Logging == nil || (s.Logging.MaxSize == "" && s.Logging.MaxFiles == 0)) &&
-		len(s.Environment) == 0 && len(s.Command) == 0 && len(s.Entrypoint) == 0
+		len(s.Environment) == 0 && len(s.Command) == 0 && len(s.Entrypoint) == 0)
 }
 
 // Validate checks values compose would reject or misread.

@@ -195,6 +195,15 @@ func applyContainers(deployment *models.Deployment, containers []container.Summa
 			svc.Health = health
 		}
 	}
+	markDegraded(deployment)
+}
+
+// markDegraded reports a running deployment as degraded while a service it
+// needs has no running container.
+func markDegraded(deployment *models.Deployment) {
+	if deployment.Status == string(models.StatusRunning) && len(deployment.ServicesDown()) > 0 {
+		deployment.Status = string(models.StatusDegraded)
+	}
 }
 
 type Manager struct {
@@ -354,6 +363,7 @@ func (m *Manager) GetDeployment(name string) (*models.Deployment, error) {
 	deployment.Status = status
 
 	m.populateContainerInfo(deployment)
+	markDegraded(deployment)
 
 	return deployment, nil
 }
@@ -948,6 +958,7 @@ func (m *Manager) SaveMetadata(name string, metadata *models.ServiceMetadata) er
 type DeploymentStats struct {
 	TotalDeployments int       `json:"total_deployments"`
 	Running          int       `json:"running"`
+	Degraded         int       `json:"degraded"`
 	Stopped          int       `json:"stopped"`
 	Error            int       `json:"error"`
 	Unknown          int       `json:"unknown"`
@@ -969,6 +980,8 @@ func (m *Manager) GetStats() (*DeploymentStats, error) {
 		switch d.Status {
 		case "running":
 			stats.Running++
+		case "degraded":
+			stats.Degraded++
 		case "stopped":
 			stats.Stopped++
 		case "error":
