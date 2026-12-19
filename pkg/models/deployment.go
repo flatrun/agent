@@ -42,9 +42,11 @@ type Service struct {
 	// RunsOnce is set when another service waits for this one with
 	// service_completed_successfully, so it is expected to exit.
 	RunsOnce bool `json:"runs_once,omitempty"`
-	// Profiles are the compose profiles the service belongs to; compose
-	// does not start it unless one of them is enabled.
+	// Profiles are the compose profiles the service belongs to.
 	Profiles []string `json:"profiles,omitempty"`
+	// Inactive is set when none of the service's profiles is enabled, so
+	// compose does not start it.
+	Inactive bool `json:"inactive,omitempty"`
 }
 
 type ServiceMount struct {

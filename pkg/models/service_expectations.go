@@ -14,11 +14,11 @@ func (d *Deployment) ServicesDown() []string {
 
 // ServiceRequired reports whether the deployment is degraded while the
 // service has no running container. Every service is required unless it is
-// expected to stop: it runs once, compose does not start it, it asks for no
-// replicas, it is asleep, a worker pool starts it on demand, or its settings
-// allow it to be down.
+// expected to stop: it runs once, none of its profiles is enabled, it asks
+// for no replicas, it is asleep, a worker pool may scale it to nothing, or
+// its settings allow it to be down.
 func (d *Deployment) ServiceRequired(s Service) bool {
-	if s.RunsOnce || len(s.Profiles) > 0 || s.Replicas == 0 {
+	if s.RunsOnce || s.Inactive || s.Replicas == 0 {
 		return false
 	}
 	m := d.Metadata
@@ -33,7 +33,7 @@ func (d *Deployment) ServiceRequired(s Service) bool {
 	}
 	for _, p := range m.WorkerPools {
 		if p.Type != "" {
-			if s.Name == p.Service {
+			if s.Name == p.Service && p.Min == 0 {
 				return false
 			}
 			continue

@@ -241,39 +241,39 @@ func TestApplyContainersCountsRunningReplicas(t *testing.T) {
 
 func TestApplyContainersReportsDegradedWhenANeededServiceIsDown(t *testing.T) {
 	deployment := &models.Deployment{
-		Name: "sourceant",
+		Name: "shop",
 		Metadata: &models.ServiceMetadata{
 			ServiceSettings: map[string]models.ServiceSettings{"reports": {AllowDown: true}},
 		},
 		Services: []models.Service{
 			{Name: "app", Replicas: 1},
-			{Name: "webservice-worker", Replicas: 1},
-			{Name: "webservice-setup", Replicas: 1, RunsOnce: true},
+			{Name: "queue", Replicas: 1},
+			{Name: "setup", Replicas: 1, RunsOnce: true},
 			{Name: "reports", Replicas: 1},
 		},
 	}
 
 	applyContainers(deployment, []container.Summary{
 		summary(container.StateRunning, "Up 2 days (healthy)", "app"),
-		summary(container.StateExited, "Exited (0) 13 hours ago", "webservice-setup"),
+		summary(container.StateExited, "Exited (0) 13 hours ago", "setup"),
 	})
 	if deployment.Status != string(models.StatusDegraded) {
-		t.Fatalf("Status = %q, want degraded while webservice-worker has no container", deployment.Status)
+		t.Fatalf("Status = %q, want degraded while queue has no container", deployment.Status)
 	}
 
 	applyContainers(deployment, []container.Summary{
 		summary(container.StateRunning, "Up 2 days (healthy)", "app"),
-		summary(container.StateExited, "Exited (0) 13 hours ago", "webservice-setup"),
-		summary(container.StateRestarting, "Restarting (1) 3 seconds ago", "webservice-worker"),
+		summary(container.StateExited, "Exited (0) 13 hours ago", "setup"),
+		summary(container.StateRestarting, "Restarting (1) 3 seconds ago", "queue"),
 	})
 	if deployment.Status != string(models.StatusDegraded) {
-		t.Fatalf("Status = %q, want degraded while webservice-worker keeps restarting", deployment.Status)
+		t.Fatalf("Status = %q, want degraded while queue keeps restarting", deployment.Status)
 	}
 
 	applyContainers(deployment, []container.Summary{
 		summary(container.StateRunning, "Up 2 days (healthy)", "app"),
-		summary(container.StateExited, "Exited (0) 13 hours ago", "webservice-setup"),
-		summary(container.StateRunning, "Up 2 minutes", "webservice-worker"),
+		summary(container.StateExited, "Exited (0) 13 hours ago", "setup"),
+		summary(container.StateRunning, "Up 2 minutes", "queue"),
 	})
 	if deployment.Status != string(models.StatusRunning) {
 		t.Fatalf("Status = %q, want running once every needed service is up", deployment.Status)
@@ -281,9 +281,28 @@ func TestApplyContainersReportsDegradedWhenANeededServiceIsDown(t *testing.T) {
 }
 
 func TestApplyContainersLeavesStoppedDeploymentsStopped(t *testing.T) {
-	deployment := &models.Deployment{Name: "sourceant", Services: []models.Service{{Name: "app", Replicas: 1}}}
+	deployment := &models.Deployment{Name: "shop", Services: []models.Service{{Name: "app", Replicas: 1}}}
 	applyContainers(deployment, nil)
 	if deployment.Status != string(models.StatusStopped) {
 		t.Fatalf("Status = %q, want stopped", deployment.Status)
+	}
+}
+
+// The lines keep the fields the parser reads from `docker compose ps --format
+// json` (v5.3.0), which prints one object per line.
+func TestApplyComposePSReportsWhetherContainersWereRead(t *testing.T) {
+	deployment := &models.Deployment{Services: []models.Service{{Name: "app", Replicas: 1}, {Name: "mysql", Replicas: 1}}}
+	output := `{"ID":"071c87120c97","Name":"shop-app-1","Service":"app","State":"running","Health":"","Status":"Up 33 minutes"}
+{"ID":"46d199644eca","Name":"shop-mysql-1","Service":"mysql","State":"running","Health":"healthy","Status":"Up 2 hours (healthy)"}`
+	if !applyComposePS(deployment, output) {
+		t.Fatal("containers were read")
+	}
+	if deployment.Services[0].RunningReplicas != 1 || deployment.Services[1].Health != "healthy" {
+		t.Fatalf("services = %+v", deployment.Services)
+	}
+	for _, unreadable := range []string{"", "[]", "not json"} {
+		if applyComposePS(&models.Deployment{Services: []models.Service{{Name: "app", Replicas: 1}}}, unreadable) {
+			t.Errorf("applyComposePS(%q) = true, want false so no service is judged down", unreadable)
+		}
 	}
 }

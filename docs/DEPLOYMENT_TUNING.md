@@ -103,10 +103,13 @@ that service. Every service is needed except one that:
 
 - another service waits for with `condition: service_completed_successfully`,
   such as a migration;
-- belongs to a compose profile, which compose does not start;
+- belongs only to compose profiles that are not enabled. `COMPOSE_PROFILES`
+  is read as compose reads it: from the agent's environment, else from
+  `.env.flatrun` when it exists, else from `.env`;
 - asks for zero replicas;
 - is asleep under per-service sleep;
-- is a worker pool slot that FlatRun starts on demand;
+- is a worker pool slot that FlatRun starts on demand, other than the first
+  slot of a pool, or a managed pool's service when its `min` is 0;
 - has `allow_down: true` in its settings.
 
 ## Per-service sleep

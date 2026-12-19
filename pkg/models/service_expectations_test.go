@@ -15,6 +15,7 @@ func TestServiceRequired(t *testing.T) {
 		WorkerPools: []WorkerPool{
 			{Services: []string{"worker", "worker-2", "worker-3"}},
 			{Type: "sourceant", Service: "delivery", ProbeService: "app"},
+			{Type: "sourceant", Service: "upkeep", ProbeService: "app", Min: 1},
 		},
 	}
 	d := &Deployment{Metadata: meta}
@@ -25,7 +26,8 @@ func TestServiceRequired(t *testing.T) {
 	}{
 		{Service{Name: "app", Replicas: 1}, true},
 		{Service{Name: "migrate", Replicas: 1, RunsOnce: true}, false},
-		{Service{Name: "debug", Replicas: 1, Profiles: []string{"debug"}}, false},
+		{Service{Name: "debug", Replicas: 1, Profiles: []string{"debug"}, Inactive: true}, false},
+		{Service{Name: "tools", Replicas: 1, Profiles: []string{"tools"}}, true},
 		{Service{Name: "spare", Replicas: 0}, false},
 		{Service{Name: "reports", Replicas: 1}, false},
 		{Service{Name: "preview", Replicas: 1}, false},
@@ -35,6 +37,8 @@ func TestServiceRequired(t *testing.T) {
 		{Service{Name: "worker-2", Replicas: 1}, false},
 		{Service{Name: "worker-3", Replicas: 1}, false},
 		{Service{Name: "delivery", Replicas: 1}, false},
+		// A managed pool keeps at least Min workers.
+		{Service{Name: "upkeep", Replicas: 1}, true},
 	}
 	for _, tt := range tests {
 		if got := d.ServiceRequired(tt.service); got != tt.want {
@@ -52,13 +56,13 @@ func TestServicesDown(t *testing.T) {
 		Metadata: &ServiceMetadata{ServiceSettings: map[string]ServiceSettings{"reports": {AllowDown: true}}},
 		Services: []Service{
 			{Name: "app", Replicas: 1, RunningReplicas: 1},
-			{Name: "webservice-worker", Replicas: 1},
-			{Name: "webservice-setup", Replicas: 1, RunsOnce: true},
+			{Name: "queue", Replicas: 1},
+			{Name: "setup", Replicas: 1, RunsOnce: true},
 			{Name: "reports", Replicas: 1},
-			{Name: "upkeep-5", Replicas: 1},
+			{Name: "mailer", Replicas: 1},
 		},
 	}
-	if got, want := d.ServicesDown(), []string{"webservice-worker", "upkeep-5"}; !reflect.DeepEqual(got, want) {
+	if got, want := d.ServicesDown(), []string{"queue", "mailer"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("ServicesDown() = %v, want %v", got, want)
 	}
 }

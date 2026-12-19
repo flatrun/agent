@@ -637,6 +637,11 @@ func detectComposeCommand() string {
 
 func (c *ComposeExecutor) GetStatus(deploymentPath string) (string, error) {
 	output, err := c.PS(deploymentPath)
+	return statusFromPS(output, err)
+}
+
+// statusFromPS collapses the output of `compose ps` into a deployment status.
+func statusFromPS(output string, err error) (string, error) {
 	if err != nil {
 		if strings.Contains(err.Error(), "no such service") ||
 			strings.Contains(err.Error(), "no configuration file") {

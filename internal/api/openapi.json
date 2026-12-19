@@ -18660,6 +18660,9 @@
           "image": {
             "type": "string"
           },
+          "inactive": {
+            "type": "boolean"
+          },
           "is_primary": {
             "type": "boolean"
           },
@@ -18684,11 +18687,20 @@
               "type": "string"
             }
           },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "replicas": {
             "type": "integer"
           },
           "running_replicas": {
             "type": "integer"
+          },
+          "runs_once": {
+            "type": "boolean"
           },
           "status": {
             "type": "string"
@@ -18708,7 +18720,10 @@
           "replicas",
           "running_replicas",
           "domains",
-          "depends_on"
+          "depends_on",
+          "runs_once",
+          "profiles",
+          "inactive"
         ],
         "x-columns": [
           "name",
@@ -18719,7 +18734,9 @@
           "is_primary",
           "created_at",
           "replicas",
-          "running_replicas"
+          "running_replicas",
+          "runs_once",
+          "inactive"
         ]
       },
       "models.ServiceLogging": {
@@ -18957,6 +18974,9 @@
       "models.ServiceSettings": {
         "type": "object",
         "properties": {
+          "allow_down": {
+            "type": "boolean"
+          },
           "command": {
             "type": "array",
             "items": {
@@ -18991,10 +19011,12 @@
           "logging",
           "environment",
           "command",
-          "entrypoint"
+          "entrypoint",
+          "allow_down"
         ],
         "x-columns": [
-          "restart"
+          "restart",
+          "allow_down"
         ]
       },
       "models.SleepConfig": {

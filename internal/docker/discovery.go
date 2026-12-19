@@ -353,6 +353,19 @@ func (d *Discovery) parseComposeServices(composePath string) ([]models.Service, 
 	}
 	sort.Slice(services, func(i, j int) bool { return services[i].Name < services[j].Name })
 
+	enabled := enabledComposeProfiles(filepath.Dir(composePath))
+	for i := range services {
+		if len(services[i].Profiles) == 0 {
+			continue
+		}
+		services[i].Inactive = true
+		for _, profile := range services[i].Profiles {
+			if enabled[profile] || enabled["*"] {
+				services[i].Inactive = false
+			}
+		}
+	}
+
 	runsOnce := map[string]bool{}
 	for _, svc := range compose.Services {
 		for _, name := range svc.DependsOn.Completed {
@@ -364,6 +377,49 @@ func (d *Discovery) parseComposeServices(composePath string) ([]models.Service, 
 	}
 
 	return services, nil
+}
+
+// enabledComposeProfiles reads COMPOSE_PROFILES the way the agent's compose
+// calls see it: the agent's own environment wins, then .env.flatrun when it
+// exists, since passing it as --env-file stops compose reading .env, then
+// .env.
+func enabledComposeProfiles(dir string) map[string]bool {
+	value, ok := os.LookupEnv("COMPOSE_PROFILES")
+	if !ok {
+		file := filepath.Join(dir, ".env.flatrun")
+		if _, err := os.Stat(file); err != nil {
+			file = filepath.Join(dir, ".env")
+		}
+		value = envFileValue(file, "COMPOSE_PROFILES")
+	}
+	enabled := map[string]bool{}
+	for _, profile := range strings.Split(value, ",") {
+		if profile = strings.TrimSpace(profile); profile != "" {
+			enabled[profile] = true
+		}
+	}
+	return enabled
+}
+
+func envFileValue(path, key string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	value := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimPrefix(strings.TrimSpace(line), "export ")
+		name, v, found := strings.Cut(line, "=")
+		if !found || strings.TrimSpace(name) != key {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+			v = v[1 : len(v)-1]
+		}
+		value = v
+	}
+	return value
 }
 
 func (d *Discovery) parsePort(port interface{}) string {
