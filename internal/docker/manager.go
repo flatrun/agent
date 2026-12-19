@@ -171,7 +171,7 @@ func applyContainers(deployment *models.Deployment, containers []container.Summa
 	running := map[string]int{}
 	for _, c := range containers {
 		service := c.Labels[composeServiceLabel]
-		if service == "" {
+		if service == "" || isJobContainer(c) {
 			continue
 		}
 		if _, seen := byService[service]; !seen {
@@ -194,6 +194,21 @@ func applyContainers(deployment *models.Deployment, containers []container.Summa
 		if health := healthFromStatus(c.Status); health != "" {
 			svc.Health = health
 		}
+	}
+	markDegraded(deployment)
+}
+
+// isJobContainer reports a one-off `compose run` container that is not a
+// worker pool slot: a job using the service's image, not the service itself.
+func isJobContainer(c container.Summary) bool {
+	return strings.EqualFold(c.Labels[composeOneoffLabel], "true") && c.Labels[workerSlotLabel] == ""
+}
+
+// markDegraded reports a running deployment as degraded while a service it
+// needs has no running container.
+func markDegraded(deployment *models.Deployment) {
+	if deployment.Status == string(models.StatusRunning) && len(deployment.ServicesDown()) > 0 {
+		deployment.Status = string(models.StatusDegraded)
 	}
 }
 
@@ -301,8 +316,7 @@ func (m *Manager) ListDeployments() ([]models.Deployment, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			status, _ := m.executor.GetStatus(deployments[i].Path)
-			deployments[i].Status = status
+			m.readComposeState(&deployments[i])
 		}(i)
 	}
 	wg.Wait()
@@ -350,12 +364,20 @@ func (m *Manager) GetDeployment(name string) (*models.Deployment, error) {
 	}
 	m.noteStatusFallback(err)
 
-	status, _ := m.executor.GetStatus(deployment.Path)
-	deployment.Status = status
-
-	m.populateContainerInfo(deployment)
+	m.readComposeState(deployment)
 
 	return deployment, nil
+}
+
+// readComposeState sets the deployment's status and its services' containers
+// from one `compose ps`, so both describe the same moment. A service is judged
+// down only when its containers were read.
+func (m *Manager) readComposeState(deployment *models.Deployment) {
+	output, err := m.executor.PS(deployment.Path)
+	deployment.Status, _ = statusFromPS(output, err)
+	if err == nil && applyComposePS(deployment, output) {
+		markDegraded(deployment)
+	}
 }
 
 func (m *Manager) populateContainerInfo(deployment *models.Deployment) {
@@ -363,7 +385,12 @@ func (m *Manager) populateContainerInfo(deployment *models.Deployment) {
 	if err != nil {
 		return
 	}
+	applyComposePS(deployment, output)
+}
 
+// applyComposePS fills the services' containers from `compose ps` output and
+// reports whether any container was read from it.
+func applyComposePS(deployment *models.Deployment, output string) bool {
 	var containers []composeContainer
 	trimmed := strings.TrimSpace(output)
 
@@ -406,6 +433,7 @@ func (m *Manager) populateContainerInfo(deployment *models.Deployment) {
 			}
 		}
 	}
+	return len(containers) > 0
 }
 
 func (m *Manager) CreateDeployment(name string, composeContent string, fileMounts []string) error {
@@ -948,6 +976,7 @@ func (m *Manager) SaveMetadata(name string, metadata *models.ServiceMetadata) er
 type DeploymentStats struct {
 	TotalDeployments int       `json:"total_deployments"`
 	Running          int       `json:"running"`
+	Degraded         int       `json:"degraded"`
 	Stopped          int       `json:"stopped"`
 	Error            int       `json:"error"`
 	Unknown          int       `json:"unknown"`
@@ -969,6 +998,8 @@ func (m *Manager) GetStats() (*DeploymentStats, error) {
 		switch d.Status {
 		case "running":
 			stats.Running++
+		case "degraded":
+			stats.Degraded++
 		case "stopped":
 			stats.Stopped++
 		case "error":

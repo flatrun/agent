@@ -87,10 +87,14 @@ func (s *Server) runDeploymentDiagnostics(ctx context.Context, deployment *model
 			break
 		}
 	}
-	if running {
-		add("container", "Container", diagnosticPassed, "At least one deployment service is running.", "", "")
-	} else {
+	down := deployment.ServicesDown()
+	switch {
+	case !running:
 		add("container", "Container", diagnosticFailed, "No deployment service is running.", "start_deployment", deployment.Name)
+	case len(down) > 0:
+		add("container", "Container", diagnosticFailed, servicesDownDetail(down), "", strings.Join(down, ","))
+	default:
+		add("container", "Container", diagnosticPassed, "Every service the deployment needs is running.", "", "")
 	}
 
 	dockerStatus := diagnosticPassed
@@ -382,4 +386,12 @@ func validHealthPath(value string) bool {
 
 func shellLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func servicesDownDetail(down []string) string {
+	verb := "has"
+	if len(down) > 1 {
+		verb = "have"
+	}
+	return fmt.Sprintf("%s %s no running container. Start the service, or set allow_down in its settings if it may stop.", strings.Join(down, ", "), verb)
 }

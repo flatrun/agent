@@ -241,7 +241,7 @@ func (s *Server) applySecretChange(scope secrets.Scope, restart bool, names ...s
 		if !restart || s.jobs == nil {
 			continue
 		}
-		if d, err := s.manager.GetDeployment(dep); err == nil && d.Status == "running" {
+		if d, err := s.manager.GetDeployment(dep); err == nil && models.StatusIsUp(d.Status) {
 			if _, created := s.startDeploymentJob(dep, "restart", actionOptions{}); created {
 				restarted = append(restarted, dep)
 			}
