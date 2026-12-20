@@ -167,11 +167,29 @@ func (c *ComposeExecutor) StartService(deploymentPath, service string, opts ...R
 		args = append(args, service)
 		return c.runCompose(deploymentPath, opts, args...)
 	}
+	// `compose start` exits 0 without creating anything when the service has
+	// no container but other services of the project do, so a missing service
+	// goes straight to `up`.
+	if !c.serviceHasContainer(deploymentPath, service) {
+		return c.runCompose(deploymentPath, opts, "up", "-d", "--no-deps", service)
+	}
 	output, err := c.runCompose(deploymentPath, opts, "start", service)
 	if err != nil {
 		return c.runCompose(deploymentPath, opts, "up", "-d", "--no-deps", service)
 	}
 	return output, nil
+}
+
+// serviceHasContainer reports whether the service has a container of its own,
+// running or not. One-off `compose run` containers do not count. When Docker
+// cannot be asked it answers true, leaving the decision to `compose start`.
+func (c *ComposeExecutor) serviceHasContainer(deploymentPath, service string) bool {
+	out, err := exec.Command("docker", "ps", "--all", "--quiet",
+		"--filter", "label=com.docker.compose.project="+c.getProjectName(deploymentPath),
+		"--filter", "label=com.docker.compose.service="+service,
+		"--filter", "label="+composeOneoffLabel+"=False",
+	).Output()
+	return err != nil || strings.TrimSpace(string(out)) != ""
 }
 
 func (c *ComposeExecutor) StopService(deploymentPath, service string, opts ...RunOption) (string, error) {

@@ -111,6 +111,29 @@ that service. Every service is needed except one that:
 - is a worker pool slot that FlatRun starts on demand, other than the first
   slot of a pool, or a managed pool's service when its `min` is 0;
 - has `allow_down: true` in its settings.
+- is run by autoscaling outside Compose, which stops its Compose container.
+
+### Alerts and recovery
+
+Every `health.check_interval` (30 seconds by default) the agent looks for
+services that `degraded` deployments need and that have no running
+container:
+
+- After a service has been down for a minute, a critical
+  `deployment.degraded` event goes to the notification targets. It is
+  resolved once every needed service runs again.
+- The agent then starts the service, at most three times per outage and
+  two minutes apart, and sends a `service.recovered` event each time.
+  When the service is still down after the third start, a critical
+  `service.recovery_exhausted` event says nothing more will be tried.
+- A service stopped through FlatRun stays stopped, even across agent
+  restarts, until it or its deployment is started again through FlatRun.
+- A deployment with a start, stop, restart or deploy in progress is
+  left alone.
+
+Set `health.recover_services: false` in the agent config to keep the alerts
+and skip the starts. The events use the source `deployments`, so a
+notification rule can select them by that topic.
 
 ## Per-service sleep
 

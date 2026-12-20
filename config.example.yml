@@ -52,6 +52,9 @@ logging:
     format: json
 health:
     check_interval: 30s
+    # Start a service a running deployment needs when it has no running
+    # container. Set to false to only alert.
+    recover_services: true
     metrics_retention: 24h0m0s
 infrastructure:
     default_proxy_network: proxy

@@ -47,6 +47,9 @@ type Service struct {
 	// Inactive is set when none of the service's profiles is enabled, so
 	// compose does not start it.
 	Inactive bool `json:"inactive,omitempty"`
+	// HandedOff is set while autoscaling runs the service outside Compose,
+	// which stops its Compose container.
+	HandedOff bool `json:"handed_off,omitempty"`
 }
 
 type ServiceMount struct {

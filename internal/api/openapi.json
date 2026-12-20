@@ -18654,6 +18654,9 @@
               "type": "string"
             }
           },
+          "handed_off": {
+            "type": "boolean"
+          },
           "health": {
             "type": "string"
           },
@@ -18723,7 +18726,8 @@
           "depends_on",
           "runs_once",
           "profiles",
-          "inactive"
+          "inactive",
+          "handed_off"
         ],
         "x-columns": [
           "name",
@@ -18736,7 +18740,8 @@
           "replicas",
           "running_replicas",
           "runs_once",
-          "inactive"
+          "inactive",
+          "handed_off"
         ]
       },
       "models.ServiceLogging": {

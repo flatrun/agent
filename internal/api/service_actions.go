@@ -105,6 +105,7 @@ func (s *Server) serviceActionHandler(verb string) gin.HandlerFunc {
 		}
 
 		output, err := spec.run(s, name, service)
+		s.noteServiceAction(spec.verb, name, service, err)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "output": output})
 			return
@@ -143,6 +144,7 @@ func applyPlannedServiceAction(verb string) func(*Server, *plan.Plan) (gin.H, er
 			return nil, apiErrf(http.StatusBadRequest, "%s", err.Error())
 		}
 		output, err := spec.run(s, p.Resource.ID, resolved)
+		s.noteServiceAction(spec.verb, p.Resource.ID, resolved, err)
 		if err != nil {
 			return nil, err
 		}

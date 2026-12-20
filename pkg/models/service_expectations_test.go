@@ -29,6 +29,7 @@ func TestServiceRequired(t *testing.T) {
 		{Service{Name: "debug", Replicas: 1, Profiles: []string{"debug"}, Inactive: true}, false},
 		{Service{Name: "tools", Replicas: 1, Profiles: []string{"tools"}}, true},
 		{Service{Name: "spare", Replicas: 0}, false},
+		{Service{Name: "api", Replicas: 1, HandedOff: true}, false},
 		{Service{Name: "reports", Replicas: 1}, false},
 		{Service{Name: "preview", Replicas: 1}, false},
 		// Sleep is on but the service is awake, so it must be running.

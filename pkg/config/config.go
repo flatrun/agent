@@ -264,6 +264,13 @@ type LoggingConfig struct {
 type HealthConfig struct {
 	CheckInterval    time.Duration `yaml:"check_interval"`
 	MetricsRetention time.Duration `yaml:"metrics_retention"`
+	// RecoverServices starts a service a deployment needs when it has no
+	// running container. Unset means on.
+	RecoverServices *bool `yaml:"recover_services,omitempty"`
+}
+
+func (h HealthConfig) RecoversServices() bool {
+	return h.RecoverServices == nil || *h.RecoverServices
 }
 
 type InfrastructureConfig struct {

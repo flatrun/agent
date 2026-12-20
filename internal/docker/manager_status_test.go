@@ -306,3 +306,38 @@ func TestApplyComposePSReportsWhetherContainersWereRead(t *testing.T) {
 		}
 	}
 }
+
+func TestHandedOffServiceDoesNotDegradeTheDeployment(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "shop")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	spec := "name: shop\nservices:\n  web:\n    image: alpine:latest\n  api:\n    image: alpine:latest\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(spec), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(base)
+	m.SetHandedOff(func(deployment string) string {
+		if deployment == "shop" {
+			return "api"
+		}
+		return ""
+	})
+
+	d, err := m.discovery.GetDeployment("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.markHandedOff(d)
+	d.Status = string(models.StatusRunning)
+	for i := range d.Services {
+		if d.Services[i].Name == "web" {
+			d.Services[i].RunningReplicas = 1
+		}
+	}
+	markDegraded(d)
+	if d.Status != string(models.StatusRunning) {
+		t.Fatalf("status = %q, want running while autoscaling runs api elsewhere", d.Status)
+	}
+}

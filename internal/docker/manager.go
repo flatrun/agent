@@ -204,6 +204,29 @@ func isJobContainer(c container.Summary) bool {
 	return strings.EqualFold(c.Labels[composeOneoffLabel], "true") && c.Labels[workerSlotLabel] == ""
 }
 
+// SetHandedOff tells the manager which service of a deployment autoscaling
+// runs outside Compose, so its stopped Compose container is expected.
+func (m *Manager) SetHandedOff(fn func(deployment string) string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.handedOff = fn
+}
+
+func (m *Manager) markHandedOff(deployment *models.Deployment) {
+	if m.handedOff == nil {
+		return
+	}
+	service := m.handedOff(deployment.Name)
+	if service == "" {
+		return
+	}
+	for i := range deployment.Services {
+		if deployment.Services[i].Name == service {
+			deployment.Services[i].HandedOff = true
+		}
+	}
+}
+
 // markDegraded reports a running deployment as degraded while a service it
 // needs has no running container.
 func markDegraded(deployment *models.Deployment) {
@@ -213,6 +236,7 @@ func markDegraded(deployment *models.Deployment) {
 }
 
 type Manager struct {
+	handedOff       func(deployment string) string
 	drainingWorkers map[string]bool
 	poolIdleSince   map[string]time.Time
 	discovery       *Discovery
@@ -294,6 +318,10 @@ func (m *Manager) ListDeployments() ([]models.Deployment, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), statusReadTimeout)
 	defer cancel()
 
+	for i := range deployments {
+		m.markHandedOff(&deployments[i])
+	}
+
 	index, err := m.indexContainersByProject(ctx)
 	if err == nil {
 		m.noteStatusRecovered()
@@ -352,6 +380,7 @@ func (m *Manager) GetDeployment(name string) (*models.Deployment, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.markHandedOff(deployment)
 
 	ctx, cancel := context.WithTimeout(context.Background(), statusReadTimeout)
 	defer cancel()

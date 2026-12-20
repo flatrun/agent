@@ -160,6 +160,8 @@ type Server struct {
 
 	runAutoscaleActivation func(context.Context, string) (autoscale.Activation, error)
 	autoscaleCancel        context.CancelFunc
+	recovery               *serviceRecovery
+	stopped                *stoppedServices
 
 	jobs *jobRegistry
 	// runDeploymentAction runs a deployment action and streams each output
@@ -444,6 +446,8 @@ func New(cfg *config.Config, configPath string) *Server {
 		aiSessions:         ai.NewSessionStore(cfg.DeploymentsPath),
 		aiAgents:           ai.NewAgentStore(cfg.DeploymentsPath),
 		jobs:               newJobRegistry(),
+		recovery:           newServiceRecovery(),
+		stopped:            newStoppedServices(cfg.DeploymentsPath),
 	}
 	s.runDeploymentAction = s.defaultRunDeploymentAction
 	s.runServiceAction = s.defaultRunServiceAction
@@ -456,8 +460,17 @@ func New(cfg *config.Config, configPath string) *Server {
 	s.sleepCancel = cancelSleep
 	go s.runSleepLoop(sleepContext)
 	go s.runWorkerPools(sleepContext)
+	go s.runServiceRecovery(sleepContext)
 
 	if s.autoscaleStore != nil {
+		store := s.autoscaleStore
+		manager.SetHandedOff(func(deployment string) string {
+			state, err := store.State(deployment)
+			if err != nil || !state.Active {
+				return ""
+			}
+			return state.Service
+		})
 		autoscaleContext, cancelAutoscale := context.WithCancel(context.Background())
 		s.autoscaleCancel = cancelAutoscale
 		node := cfg.Cluster.ServerName
@@ -2906,6 +2919,9 @@ func (s *Server) defaultRunDeploymentAction(action, name string, actOpts actionO
 		err = fmt.Errorf("unsupported deployment action: %s", action)
 	}
 	if err == nil && action != "stop" {
+		s.stopped.startAll(name)
+	}
+	if err == nil && action != "stop" {
 		s.markAwake(name)
 	}
 	return err
@@ -3007,6 +3023,9 @@ func (s *Server) defaultRunServiceAction(action, name, service string, actOpts a
 	}
 	if err == nil && action != "stop" && action != "pull" {
 		s.markServiceAwake(name, service)
+	}
+	if !actOpts.putToSleep {
+		s.noteServiceAction(action, name, service, err)
 	}
 	return err
 }
