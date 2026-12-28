@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -57,5 +58,41 @@ func TestUpgradedDatabaseAcceptsEveryTaskType(t *testing.T) {
 	}
 	if tasks, _ := m.GetAllTasks(); len(tasks) != 3 {
 		t.Fatalf("tasks after upgrade = %d", len(tasks))
+	}
+}
+
+func TestDueTasksIgnoreTheServerTimezone(t *testing.T) {
+	for _, offset := range []int{3600, -5 * 3600} {
+		local := time.Local
+		time.Local = time.FixedZone("server", offset)
+		t.Cleanup(func() { time.Local = local })
+
+		m, err := NewManager(t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		overdue, err := m.CreateTask(&CreateTaskRequest{Name: "overdue", Type: TaskTypeCommand, DeploymentName: "shop", CronExpr: "* * * * *", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		later, err := m.CreateTask(&CreateTaskRequest{Name: "later", Type: TaskTypeCommand, DeploymentName: "shop", CronExpr: "* * * * *", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		if err := m.db.UpdateTaskRun(overdue.ID, now, now.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.db.UpdateTaskRun(later.ID, now, now.Add(30*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+
+		due, err := m.db.GetDueTasks()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(due) != 1 || due[0].ID != overdue.ID {
+			t.Fatalf("offset %ds: due tasks = %+v, want only the overdue one", offset, due)
+		}
 	}
 }
