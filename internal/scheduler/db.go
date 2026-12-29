@@ -147,7 +147,7 @@ func (db *DB) CreateTask(task *ScheduledTask) (int64, error) {
 	result, err := db.conn.Exec(`
 		INSERT INTO scheduled_tasks (name, type, deployment_name, cron_expr, enabled, config, next_run)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		task.Name, task.Type, task.DeploymentName, task.CronExpr, task.Enabled, string(configJSON), task.NextRun,
+		task.Name, task.Type, task.DeploymentName, task.CronExpr, task.Enabled, string(configJSON), utcPtr(task.NextRun),
 	)
 	if err != nil {
 		return 0, err
@@ -339,7 +339,7 @@ func (db *DB) UpdateTaskRun(id int64, lastRun, nextRun time.Time) error {
 		UPDATE scheduled_tasks
 		SET last_run = ?, next_run = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
-		lastRun, nextRun, id,
+		lastRun.UTC(), nextRun.UTC(), id,
 	)
 	return err
 }
@@ -352,7 +352,7 @@ func (db *DB) UpdateTaskNextRun(id int64, nextRun time.Time) error {
 		UPDATE scheduled_tasks
 		SET next_run = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
-		nextRun, id,
+		nextRun.UTC(), id,
 	)
 	return err
 }
@@ -364,7 +364,7 @@ func (db *DB) CreateExecution(exec *TaskExecution) (int64, error) {
 	result, err := db.conn.Exec(`
 		INSERT INTO task_executions (task_id, status, started_at)
 		VALUES (?, ?, ?)`,
-		exec.TaskID, exec.Status, exec.StartedAt,
+		exec.TaskID, exec.Status, exec.StartedAt.UTC(),
 	)
 	if err != nil {
 		return 0, err
@@ -380,7 +380,7 @@ func (db *DB) UpdateExecution(id int64, status TaskStatus, output, errMsg string
 		UPDATE task_executions
 		SET status = ?, output = ?, error = ?, ended_at = ?, duration_ms = ?
 		WHERE id = ?`,
-		status, output, errMsg, endedAt, durationMs, id,
+		status, output, errMsg, endedAt.UTC(), durationMs, id,
 	)
 	return err
 }
@@ -461,10 +461,20 @@ func (db *DB) CleanupOldExecutions(olderThan time.Duration) (int64, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
-	cutoff := time.Now().Add(-olderThan)
+	cutoff := time.Now().UTC().Add(-olderThan)
 	result, err := db.conn.Exec("DELETE FROM task_executions WHERE started_at < ?", cutoff)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+// next_run is compared as text against datetime('now'), which is UTC, so every
+// stored time has to be UTC for that comparison to be correct.
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
 }
